@@ -1,5 +1,5 @@
 # COPIED FILE - do not edit here. Source: WB-DevWorld/POII, infra/monitoring/poii-alerts.yml at commit
-# 95b1587b868727ffbc5b1ca59cc08f5982f9711c (branch of POII PR #154, not merged when copied on 2026-12-02).
+# 43ff2ac3e562691161a7ec410422f1489a360548 (copied on 2026-12-02).
 # Refresh it whenever POII's version changes: scripts/refresh-poii-rules.sh <path to a POII checkout> [<git ref>].
 # Everything below this block is POII's file, byte for byte.
 #

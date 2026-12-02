@@ -220,7 +220,9 @@ environment `staging`, shows requests and the running version.
 ### 8. Send a test alert
 
 Open a shell in the Alertmanager container (Dokploy's terminal for the monitoring service's `alertmanager`
-container, or over SSH `docker exec -it $(docker ps -q --filter name=alertmanager) sh`) and run:
+container, or over SSH `docker exec -it $(docker ps -q --filter name=alertmanager) sh`) and run the command
+below. These images have no `bash`: in Dokploy's terminal choose **sh**, or it fails with `exec: "bash":
+executable file not found`. The same holds for every container in this repository.
 
 ```sh
 amtool alert add --alertmanager.url=http://localhost:9093 alertname=TestAlert severity=warning \

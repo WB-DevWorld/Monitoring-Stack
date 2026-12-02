@@ -1,0 +1,1 @@
+[{"targets": ["poii-staging-postgres:9187"], "labels": {"environment": "staging", "env": "staging"}}]

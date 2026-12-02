@@ -1,0 +1,212 @@
+# The monitoring server (OVHcloud d2-4, added to Dokploy as a remote server): Prometheus, Alertmanager, Grafana,
+# blackbox_exporter, node_exporter and the write gateway. A Dokploy service of type "Docker Compose" (not "Stack":
+# Swarm would ignore mem_limit and cpus) with the compose path ./monitoring/compose.yaml. Settings come from the
+# service's Environment tab; every variable is explained in .env.example beside this file.
+#
+# What is reachable from outside, both through Traefik on this server and nothing else (no service publishes a port):
+#   https://${GRAFANA_HOST}/              Grafana (domain added in Dokploy's Domains tab, service grafana, port 3000)
+#   https://${GRAFANA_HOST}/api/v1/write  the agents' remote write, through write-gateway (labels below, basic auth)
+#
+# The configuration files are built into small images on top of the pinned upstream images (each service's
+# Dockerfile), never mounted from the checkout: Dokploy deletes and re-clones the checkout on every deploy, which
+# would empty a mounted folder under a running container. Build context is the repository root (..) because the
+# start scripts share shared/config-lib.sh.
+#
+# Memory: the limits below add up to 1.28 GB (README.md, "Memory"); each can be changed in the Environment tab.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  prometheus:
+    build:
+      context: ..
+      dockerfile: monitoring/prometheus/Dockerfile
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-12GB}
+      - --web.enable-remote-write-receiver
+      - --web.listen-address=:9090
+    environment:
+      GRAFANA_HOST: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
+      PROBE_URLS: ${PROBE_URLS:-}
+    volumes:
+      - prometheus-data:/prometheus
+    networks: [backend]
+    read_only: true
+    tmpfs: ["/tmp:size=8m"]
+    mem_limit: ${PROMETHEUS_MEMORY_LIMIT:-640m}
+    cpus: ${PROMETHEUS_CPUS:-1.0}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging: *logging
+
+  alertmanager:
+    build:
+      context: ..
+      dockerfile: monitoring/alertmanager/Dockerfile
+    restart: unless-stopped
+    command:
+      - --config.file=/tmp/rendered/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=:9093
+      # A single Alertmanager: no cluster port.
+      - --cluster.listen-address=
+    environment:
+      GRAFANA_HOST: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
+      SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST, see .env.example}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-true}
+      ALERT_EMAIL_FROM: ${ALERT_EMAIL_FROM:?set ALERT_EMAIL_FROM, see .env.example}
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:?set ALERT_EMAIL_TO, see .env.example}
+      # Empty until the heartbeat check exists (README.md, step 7); Alertmanager warns in its log meanwhile.
+      HEARTBEAT_URL: ${HEARTBEAT_URL:-}
+    volumes:
+      - alertmanager-data:/alertmanager
+    # backend: reached by Prometheus and Grafana; egress: sends email and the heartbeat.
+    networks: [backend, egress]
+    read_only: true
+    tmpfs: ["/tmp:size=4m"]
+    mem_limit: ${ALERTMANAGER_MEMORY_LIMIT:-64m}
+    cpus: ${ALERTMANAGER_CPUS:-0.25}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9093/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+  grafana:
+    build:
+      context: ..
+      dockerfile: monitoring/grafana/Dockerfile
+    restart: unless-stopped
+    environment:
+      GF_SERVER_DOMAIN: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
+      GF_SERVER_ROOT_URL: https://${GRAFANA_HOST}/
+      # The first start creates this admin; later changes of the password happen in Grafana (README.md).
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD, see .env.example}
+      GF_SECURITY_SECRET_KEY: ${GRAFANA_SECRET_KEY:?set GRAFANA_SECRET_KEY, see .env.example}
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      # Grafana's own /metrics would be public through Traefik; it is not needed.
+      GF_METRICS_ENABLED: "false"
+      # No calls home: no usage reports, update checks, news feed or plugin downloads at start.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_LOG_MODE: console
+      GF_LOG_LEVEL: warn
+    volumes:
+      - grafana-data:/var/lib/grafana
+    # backend: reads Prometheus and Alertmanager; dokploy-network: Traefik reaches it there. Dokploy adds this
+    # network (and the routing labels) itself when the domain is added in the Domains tab.
+    networks: [backend, dokploy-network]
+    mem_limit: ${GRAFANA_MEMORY_LIMIT:-448m}
+    cpus: ${GRAFANA_CPUS:-0.5}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging: *logging
+
+  blackbox:
+    build:
+      context: ..
+      dockerfile: monitoring/blackbox/Dockerfile
+    restart: unless-stopped
+    # backend: Prometheus asks it to probe; egress: it reaches the public addresses.
+    networks: [backend, egress]
+    read_only: true
+    mem_limit: ${BLACKBOX_MEMORY_LIMIT:-48m}
+    cpus: ${BLACKBOX_CPUS:-0.25}
+    logging: *logging
+
+  # This server itself: CPU, memory, disks. Read-only view of the host's root; it runs in its own network
+  # namespace (no host network, nothing published), so host network traffic is not among its figures.
+  node-exporter:
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:9100
+      # These read the network of the container itself, not the host's, so they would mislead.
+      - --no-collector.arp
+      - --no-collector.conntrack
+      - --no-collector.netdev
+      - --no-collector.netstat
+      - --no-collector.sockstat
+    volumes:
+      - /:/host:ro,rslave
+    networks: [backend]
+    read_only: true
+    mem_limit: ${NODE_EXPORTER_MEMORY_LIMIT:-48m}
+    cpus: ${NODE_EXPORTER_CPUS:-0.25}
+    logging: *logging
+
+  # The only path from the internet to Prometheus: https://${GRAFANA_HOST}/api/v1/write, POST with basic auth.
+  write-gateway:
+    build:
+      context: ..
+      dockerfile: monitoring/write-gateway/Dockerfile
+    restart: unless-stopped
+    environment:
+      GRAFANA_HOST: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
+      REMOTE_WRITE_USERNAME: ${REMOTE_WRITE_USERNAME:-agent}
+      REMOTE_WRITE_PASSWORD: ${REMOTE_WRITE_PASSWORD:?set REMOTE_WRITE_PASSWORD, see .env.example}
+    networks: [backend, dokploy-network]
+    read_only: true
+    tmpfs: ["/tmp:size=16m"]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      # Same host as Grafana, one exact path; the explicit priority puts it ahead of Grafana's router.
+      - traefik.http.routers.ops-remote-write.rule=Host(`${GRAFANA_HOST}`) && Path(`/api/v1/write`)
+      - traefik.http.routers.ops-remote-write.priority=1000
+      - traefik.http.routers.ops-remote-write.entrypoints=websecure
+      - traefik.http.routers.ops-remote-write.tls.certresolver=letsencrypt
+      - traefik.http.routers.ops-remote-write.service=ops-remote-write
+      - traefik.http.services.ops-remote-write.loadbalancer.server.port=8080
+    mem_limit: ${WRITE_GATEWAY_MEMORY_LIMIT:-32m}
+    cpus: ${WRITE_GATEWAY_CPUS:-0.25}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+networks:
+  # Private to the stack, no way out.
+  backend:
+    internal: true
+  # For the services that must reach the internet (email, heartbeat, probes).
+  egress: {}
+  # Dokploy's Traefik network on this server (created by Dokploy's "Setup Server").
+  dokploy-network:
+    external: true
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:

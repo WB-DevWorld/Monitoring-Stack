@@ -1,0 +1,181 @@
+# Alert rules for the servers, containers, probes and the monitoring itself (ADR-0015 §8 of POII asks for disk,
+# memory, certificate expiry and the outside view of /health; POII's own rules are in poii-alerts.yml).
+# Unit tests: monitoring/prometheus/tests/general.test.yml (scripts/validate.sh runs them).
+#
+# Labels the rules rely on: `server` (which machine), `job`, `instance`; cAdvisor's `name` (the container name,
+# such as poii-staging-abc123-api-1); blackbox's `instance` (the probed URL).
+groups:
+  - name: monitoring-heartbeat
+    rules:
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Monitoring is working (this alert always fires)"
+          description: >-
+            This alert is always on. Alertmanager passes it to the heartbeat check (HEARTBEAT_URL) about every two
+            minutes and never emails it. When the heartbeat service stops hearing it, the monitoring server,
+            Prometheus or Alertmanager has stopped, and the heartbeat service tells you instead.
+
+  - name: hosts
+    rules:
+      - alert: HostDiskAlmostFull
+        expr: |
+          (
+            1 - node_filesystem_avail_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"}
+                / node_filesystem_size_bytes{fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"}
+          ) > 0.80
+          and node_filesystem_readonly == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the disk at {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
+          description: >-
+            More than 80% of the disk mounted at {{ $labels.mountpoint }} on {{ $labels.server }} is used. Old Docker
+            images and build cache are the usual cause (`docker system df` shows them; `docker image prune` and
+            `docker builder prune` free them). Never delete Docker volumes: they hold the databases and stored files.
+
+      - alert: HostMemoryHigh
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: {{ $value | humanizePercentage }} of the memory has been in use for 10 minutes"
+          description: >-
+            Less than 10% of the memory on {{ $labels.server }} has been free for 10 minutes. The kernel will soon
+            stop processes that ask for more. The "Host and containers" dashboard shows which containers use it.
+
+      - alert: HostOutOfMemoryKill
+        expr: increase(node_vmstat_oom_kill[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: a process was stopped because it ran out of memory"
+          description: >-
+            In the last 10 minutes the kernel on {{ $labels.server }} stopped {{ $value | printf "%.0f" }} process(es)
+            for lack of memory, usually a container that reached its memory limit. `docker ps -a` and
+            `docker inspect --format '{{ "{{" }}.State.OOMKilled{{ "}}" }}' <container>` show which one; the
+            "Host and containers" dashboard shows each container's memory against its limit.
+
+  - name: containers
+    rules:
+      - alert: ContainerRestarting
+        # cAdvisor sees a container only while it runs, every 30 s, so it misses some restarts of a crash loop;
+        # two seen restarts in 15 minutes are already a loop. A redeploy makes new containers and does not count.
+        expr: changes(container_start_time_seconds{name!=""}[15m]) >= 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the container {{ $labels.name }} keeps restarting"
+          description: >-
+            The container {{ $labels.name }} on {{ $labels.server }} was seen restarting {{ $value | printf "%.0f" }}
+            times in 15 minutes, so it is crashing and Docker keeps starting it again. Its log in Dokploy (the
+            service's Logs tab) shows why.
+
+      - alert: ContainerOutOfMemory
+        expr: increase(container_oom_events_total{name!=""}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the container {{ $labels.name }} ran out of memory"
+          description: >-
+            A process in {{ $labels.name }} on {{ $labels.server }} was stopped because the container reached its
+            memory limit. Raise the limit in that service's environment in Dokploy, or find out why it needs more.
+
+  - name: scraping
+    rules:
+      - alert: TargetDown
+        # POII's API has its own, faster alert (PoiiApiDown in poii-alerts.yml).
+        expr: up{job!="poii-api"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: {{ $labels.job }} cannot be read"
+          description: >-
+            Prometheus or the agent on {{ $labels.server }} has not been able to read {{ $labels.job }}
+            ({{ $labels.instance }}) for 5 minutes. That exporter or service is stopped, or it cannot be reached.
+            Its container's log in Dokploy shows more.
+
+      - alert: AgentSilent
+        # A server whose agent sent data in the last 7 days but nothing for 5 minutes (the time after which a
+        # series counts as gone).
+        expr: |
+          group by (server) (max_over_time(up{job="agent"}[7d]))
+          unless
+          group by (server) (up{job="agent"})
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: the monitoring agent has sent nothing for 5 minutes"
+          description: >-
+            No data from the agent on {{ $labels.server }} has arrived for 5 minutes. The agent may be stopped, the
+            server may be down, or it cannot reach https://<GRAFANA_HOST>/api/v1/write (password, certificate or
+            network). While this lasts, no other alert about that server can fire. The agent keeps up to 6 hours
+            of data and sends it once it can.
+
+      - alert: NoAgentData
+        expr: absent_over_time(up{job="agent"}[5m])
+        labels:
+          severity: critical
+        annotations:
+          summary: "No monitoring agent has sent anything for 5 minutes"
+          description: >-
+            Not a single agent has sent data to this server for 5 minutes. Either no agent is set up yet, or every
+            agent has stopped or cannot reach https://<GRAFANA_HOST>/api/v1/write.
+
+  - name: probes
+    rules:
+      - alert: ProbeFailing
+        expr: probe_success == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is not answering correctly"
+          description: >-
+            For 2 minutes the check from the monitoring server to {{ $labels.instance }} has failed: no answer, a
+            status other than 200, or an invalid certificate. People using that address are probably affected.
+
+      - alert: CertificateExpiringSoon
+        expr: probe_ssl_earliest_cert_expiry - time() < 14 * 86400
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The certificate of {{ $labels.instance }} expires in {{ $value | humanizeDuration }}"
+          description: >-
+            The HTTPS certificate of {{ $labels.instance }} expires in less than 14 days. Traefik renews Let's
+            Encrypt certificates 30 days before they expire, so renewal is failing: check the Traefik log in Dokploy,
+            that the DNS record still points at the server and that Cloudflare does not proxy it.
+
+  - name: postgres
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: the {{ $labels.environment }} database cannot be read"
+          description: >-
+            The PostgreSQL exporter for {{ $labels.environment }} on {{ $labels.server }} has not been able to
+            connect for 5 minutes. The database is down, or the monitoring role's password or connection string
+            (POII_*_POSTGRES_DSN in the agent's environment) is wrong.
+
+      - alert: PostgresConnectionsHigh
+        expr: |
+          sum by (server, environment) (pg_stat_activity_count)
+            / max by (server, environment) (pg_settings_max_connections)
+          > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the {{ $labels.environment }} database uses {{ $value | humanizePercentage }} of its connections"
+          description: >-
+            More than 80% of the database's allowed connections have been open for 10 minutes. When none are left,
+            new requests fail.

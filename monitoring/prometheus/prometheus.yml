@@ -1,0 +1,60 @@
+# Prometheus on the monitoring server. Built into the image (monitoring/prometheus/Dockerfile); the start script
+# (entrypoint.sh) writes only the list of public addresses to probe, /tmp/rendered/probes.json, from PROBE_URLS
+# and GRAFANA_HOST.
+#
+# Labels: every series carries `server`, the machine it describes. This server's own targets get
+# server="monitoring" below; each agent adds its own name (AGENT_SERVER_NAME) to everything it sends.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 20s
+  evaluation_interval: 30s
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+storage:
+  tsdb:
+    # The agent on an app server keeps up to 6 hours of samples while it cannot send (AGENT_RETENTION_MAX_TIME).
+    # Accept them when they arrive late; without this window, samples older than about an hour are refused.
+    out_of_order_time_window: 6h
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+        labels: { server: monitoring, instance: monitoring }
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+        labels: { server: monitoring, instance: monitoring }
+
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels: { server: monitoring, instance: monitoring }
+
+  # HTTPS and certificate checks of the public addresses, made from this server (outside the app servers).
+  # Each target is a URL; blackbox_exporter fetches it and reports probe_success, the status code, the time taken
+  # and the certificate's expiry date.
+  - job_name: blackbox-http
+    scrape_interval: 30s
+    metrics_path: /probe
+    params:
+      module: [https_health]
+    file_sd_configs:
+      - files: [/tmp/rendered/probes.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+      - target_label: server
+        replacement: monitoring

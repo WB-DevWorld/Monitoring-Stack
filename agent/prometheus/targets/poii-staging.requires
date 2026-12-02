@@ -1,0 +1,2 @@
+# Settings the agent needs when the Compose profile poii-staging is on (one name per line).
+POII_STAGING_METRICS_TOKEN

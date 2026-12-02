@@ -1,0 +1,45 @@
+# A relay: joined to one app environment's private Docker network and to the agent's own network, it passes the
+# agent's GET of ${RELAY_PATH} on to ${RELAY_UPSTREAM} on that private network, and nothing else. The agent's
+# Authorization header (the app's metrics token) is passed through unchanged; the relay never stores it.
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+
+events {
+  worker_connections 64;
+}
+
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path /tmp/nginx-client-body;
+  proxy_temp_path /tmp/nginx-proxy;
+  fastcgi_temp_path /tmp/nginx-fastcgi;
+  uwsgi_temp_path /tmp/nginx-uwsgi;
+  scgi_temp_path /tmp/nginx-scgi;
+  # Docker's DNS, asked again at each request: a redeployed app gets a new address.
+  resolver 127.0.0.11 valid=10s ipv6=off;
+
+  server {
+    listen 3001;
+
+    location = ${RELAY_PATH} {
+      limit_except GET {
+        deny all;
+      }
+      set $upstream http://${RELAY_UPSTREAM};
+      proxy_pass $upstream;
+      proxy_http_version 1.1;
+      proxy_connect_timeout 5s;
+      proxy_read_timeout 20s;
+    }
+
+    location = /healthz {
+      return 200 "ok\n";
+    }
+
+    location / {
+      return 404;
+    }
+  }
+}

@@ -1,0 +1,56 @@
+# Alertmanager on the monitoring server. The start script (entrypoint.sh) fills in the ${...} settings from the
+# environment and writes the result to /tmp/rendered/alertmanager.yml; passwords and the heartbeat URL go into
+# separate files there, never into this file.
+global:
+  smtp_smarthost: "${SMTP_HOST}:${SMTP_PORT}"
+  smtp_from: "${ALERT_EMAIL_FROM}"
+  smtp_hello: "${GRAFANA_HOST}"
+  smtp_auth_username: "${SMTP_USERNAME:-}"
+  smtp_auth_password_file: /tmp/rendered/smtp-password
+  # true: STARTTLS is required (port 587). Port 465 uses TLS from the start whatever this says.
+  smtp_require_tls: ${SMTP_REQUIRE_TLS:-true}
+  resolve_timeout: 5m
+
+templates:
+  - /tmp/rendered/templates/*.tmpl
+
+route:
+  receiver: email
+  group_by: [alertname, server, environment]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 6h
+  routes:
+    # The always-firing Watchdog goes to the external heartbeat check only, about every two minutes. When the
+    # heartbeat stops (this server, Prometheus or Alertmanager is down), the heartbeat service emails the owner.
+    - receiver: heartbeat
+      matchers: ['alertname="Watchdog"']
+      group_by: [alertname]
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+
+inhibit_rules:
+  # While an agent is silent, its server's other "cannot be read" alerts say nothing new.
+  - source_matchers: ['alertname="AgentSilent"']
+    target_matchers: ['alertname=~"TargetDown|PoiiApiDown"']
+    equal: [server]
+
+receivers:
+  - name: email
+    email_configs:
+      - to: "${ALERT_EMAIL_TO}"
+        send_resolved: true
+        headers:
+          Subject: '{{ template "ops.email.subject" . }}'
+        text: '{{ template "ops.email.text" . }}'
+        html: ""
+
+  # Without HEARTBEAT_URL the start script removes the lines between the two markers, and the Watchdog goes nowhere.
+  - name: heartbeat
+    # heartbeat-webhook-begin
+    webhook_configs:
+      - url_file: /tmp/rendered/heartbeat-url
+        send_resolved: false
+        max_alerts: 1
+    # heartbeat-webhook-end

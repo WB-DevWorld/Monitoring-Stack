@@ -1,0 +1,203 @@
+# The monitoring agent for an app server (first: the shared Hetzner server that runs POII). A Dokploy service of
+# type "Docker Compose" (not "Stack": Swarm would ignore mem_limit and cpus) with the compose path
+# ./agent/compose.yaml, deployed on that server. Settings come from the service's Environment tab; every variable is
+# explained in .env.example beside this file.
+#
+# It only sends: Prometheus in agent mode scrapes the exporters below and pushes everything to the monitoring
+# server (https://<GRAFANA_HOST>/api/v1/write). No service publishes a port and nothing outside the server can
+# connect to any of them; the agent itself listens on 127.0.0.1 inside its own container only.
+#
+# Apps: each app environment is reached through a relay container that is the only one joined to that
+# environment's private network (README.md, "How the agent reaches POII"). The optional parts are Compose
+# profiles, switched on with COMPOSE_PROFILES in the Environment tab:
+#   poii-staging       POII staging's /metrics          (relay)
+#   poii-production    POII production's /metrics       (relay)
+#   poii-staging-db    POII staging's PostgreSQL         (postgres_exporter)
+#   poii-production-db POII production's PostgreSQL      (postgres_exporter)
+#
+# The agent's configuration is built into its image (agent/prometheus/Dockerfile), never mounted from the checkout:
+# Dokploy deletes and re-clones the checkout on every deploy. Build context is the repository root (..).
+#
+# Memory: with staging switched on the limits add up to 196 MB; with all four profiles on, 256 MB
+# (README.md, "Memory"). Each can be changed in the Environment tab.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-relay: &relay
+  build:
+    context: ..
+    dockerfile: agent/relay/Dockerfile
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=4m"]
+  mem_limit: ${RELAY_MEMORY_LIMIT:-12m}
+  cpus: ${RELAY_CPUS:-0.1}
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3001/healthz"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+  logging: *logging
+
+x-postgres-exporter: &postgres-exporter
+  # prometheuscommunity/postgres-exporter v0.21.1, multi-arch index digest read on 2026-12-02.
+  image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+  restart: unless-stopped
+  command:
+    - --web.listen-address=:9187
+    - --log.level=warn
+  read_only: true
+  mem_limit: ${POSTGRES_EXPORTER_MEMORY_LIMIT:-24m}
+  cpus: ${POSTGRES_EXPORTER_CPUS:-0.1}
+  logging: *logging
+
+services:
+  agent:
+    build:
+      context: ..
+      dockerfile: agent/prometheus/Dockerfile
+    restart: unless-stopped
+    command:
+      - --agent
+      - --config.file=/tmp/rendered/prometheus.yml
+      - --storage.agent.path=/prometheus
+      # While the monitoring server cannot be reached, keep up to this much data and send it later.
+      - --storage.agent.retention.max-time=${AGENT_RETENTION_MAX_TIME:-6h}
+      - --web.listen-address=127.0.0.1:9090
+    environment:
+      AGENT_SERVER_NAME: ${AGENT_SERVER_NAME:?set AGENT_SERVER_NAME, see .env.example}
+      REMOTE_WRITE_URL: ${REMOTE_WRITE_URL:?set REMOTE_WRITE_URL, see .env.example}
+      REMOTE_WRITE_USERNAME: ${REMOTE_WRITE_USERNAME:-agent}
+      REMOTE_WRITE_PASSWORD: ${REMOTE_WRITE_PASSWORD:?set REMOTE_WRITE_PASSWORD, see .env.example}
+      # Which optional parts run, so the agent scrapes exactly those (entrypoint.sh).
+      ENABLED_PROFILES: ${COMPOSE_PROFILES:-}
+      POII_STAGING_METRICS_TOKEN: ${POII_STAGING_METRICS_TOKEN:-}
+      POII_PRODUCTION_METRICS_TOKEN: ${POII_PRODUCTION_METRICS_TOKEN:-}
+    volumes:
+      - agent-data:/prometheus
+    # egress: sends to the monitoring server; exporters: reads the exporters and relays.
+    networks: [egress, exporters]
+    read_only: true
+    tmpfs: ["/tmp:size=4m"]
+    mem_limit: ${AGENT_MEMORY_LIMIT:-96m}
+    cpus: ${AGENT_CPUS:-0.25}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    logging: *logging
+
+  # The server: CPU, memory, disks. Read-only view of the host's root; it runs in its own network namespace (no
+  # host network, nothing published), so host network traffic is not among its figures (cAdvisor's are).
+  node-exporter:
+    # prom/node-exporter v1.13.1, multi-arch index digest read on 2026-12-02.
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=:9100
+      # These read the network of the container itself, not the host's, so they would mislead.
+      - --no-collector.arp
+      - --no-collector.conntrack
+      - --no-collector.netdev
+      - --no-collector.netstat
+      - --no-collector.sockstat
+    volumes:
+      - /:/host:ro,rslave
+    networks: [exporters]
+    read_only: true
+    mem_limit: ${NODE_EXPORTER_MEMORY_LIMIT:-24m}
+    cpus: ${NODE_EXPORTER_CPUS:-0.2}
+    logging: *logging
+
+  # Every container on the server (POII's and every other app's). Read-only mounts, not privileged.
+  cadvisor:
+    # cAdvisor v0.61.1 from Google's GitHub registry (where releases are published since v0.53), multi-arch index
+    # digest read on 2026-12-02.
+    image: ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
+    restart: unless-stopped
+    command:
+      - --port=8080
+      - --docker_only=true
+      # Containers are read every 30 s (the scrape interval), not every second: far less CPU and memory.
+      - --housekeeping_interval=30s
+      - --max_housekeeping_interval=60s
+      - --storage_duration=1m
+      # No per-container disk usage ("disk"): it walks every container's files and costs seconds of CPU each.
+      - --enable_metrics=cpu,memory,network,diskIO,oom_event
+      # Only the Compose project and service as labels, not every label and environment variable of a container.
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    # Read access to the kernel log, where cAdvisor learns which container ran out of memory
+    # (container_oom_events_total, alert ContainerOutOfMemory). Ubuntu restricts reading it to CAP_SYSLOG.
+    devices: ["/dev/kmsg:/dev/kmsg:r"]
+    cap_add: [SYSLOG]
+    networks: [exporters]
+    read_only: true
+    mem_limit: ${CADVISOR_MEMORY_LIMIT:-64m}
+    cpus: ${CADVISOR_CPUS:-0.3}
+    logging: *logging
+
+  # POII staging's /metrics: the relay joins staging's private network (POII_STAGING_NETWORK), where the API is
+  # poii-api-internal:3001.
+  poii-staging-relay:
+    <<: *relay
+    profiles: [poii-staging]
+    environment:
+      RELAY_UPSTREAM: poii-api-internal:3001
+      RELAY_PATH: /metrics
+    networks: [exporters, poii-staging]
+
+  poii-production-relay:
+    <<: *relay
+    profiles: [poii-production]
+    environment:
+      RELAY_UPSTREAM: poii-api-internal:3001
+      RELAY_PATH: /metrics
+    networks: [exporters, poii-production]
+
+  # POII's PostgreSQL, read with a read-only monitoring role (README.md, "PostgreSQL monitoring role"). It reaches
+  # the database as poii-db-internal on the environment's private network.
+  poii-staging-postgres:
+    <<: *postgres-exporter
+    profiles: [poii-staging-db]
+    environment:
+      DATA_SOURCE_NAME: ${POII_STAGING_POSTGRES_DSN:-}
+    networks: [exporters, poii-staging]
+
+  poii-production-postgres:
+    <<: *postgres-exporter
+    profiles: [poii-production-db]
+    environment:
+      DATA_SOURCE_NAME: ${POII_PRODUCTION_POSTGRES_DSN:-}
+    networks: [exporters, poii-production]
+
+networks:
+  # The agent's way out (to the monitoring server).
+  egress: {}
+  # Agent, exporters and relays; no way out.
+  exporters:
+    internal: true
+  # POII's private networks, created by POII's own Compose services: <Dokploy app name>_backend. Used only while a
+  # profile that needs them is on.
+  poii-staging:
+    external: true
+    name: ${POII_STAGING_NETWORK:-poii-staging-network-not-set}
+  poii-production:
+    external: true
+    name: ${POII_PRODUCTION_NETWORK:-poii-production-network-not-set}
+
+volumes:
+  agent-data:

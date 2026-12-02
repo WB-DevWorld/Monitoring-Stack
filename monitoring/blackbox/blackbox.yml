@@ -1,0 +1,16 @@
+# blackbox_exporter on the monitoring server: the HTTPS checks of the public addresses (PROBE_URLS and Grafana's
+# own host). One module: a GET that must answer 200 over valid HTTPS, without following redirects. The exporter
+# reports the certificate's expiry (probe_ssl_earliest_cert_expiry), which the certificate alert reads.
+modules:
+  https_health:
+    prober: http
+    timeout: 15s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      fail_if_not_ssl: true
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true
+      headers:
+        User-Agent: ops-monitoring-probe

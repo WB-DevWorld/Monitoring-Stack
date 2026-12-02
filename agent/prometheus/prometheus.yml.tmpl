@@ -1,0 +1,70 @@
+# Prometheus in agent mode on an app server: it scrapes the exporters next to it and sends everything to the
+# monitoring server with remote_write. It stores nothing for queries, evaluates no rules and accepts no
+# connections (it listens on 127.0.0.1 inside its own container only). The start script (entrypoint.sh) fills in the
+# ${...} settings and writes the result to /tmp/rendered/prometheus.yml.
+global:
+  scrape_interval: 30s
+  scrape_timeout: 20s
+  # Added to every series this agent sends: which server it describes.
+  external_labels:
+    server: ${AGENT_SERVER_NAME}
+
+remote_write:
+  - name: monitoring-server
+    url: ${REMOTE_WRITE_URL}
+    basic_auth:
+      username: ${REMOTE_WRITE_USERNAME}
+      password_file: /tmp/rendered/remote-write-password
+    # Small queues: a few thousand series every 30 s need one connection, and the memory stays bounded.
+    queue_config:
+      capacity: 2500
+      max_shards: 4
+      max_samples_per_send: 1000
+      batch_send_deadline: 5s
+
+# One file per app in scrape.d/ (POII: poii.yml). Add a file there to scrape another app (README.md).
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
+scrape_configs:
+  # The agent itself: its `up` tells the monitoring server that this agent is alive (AgentSilent), and its
+  # prometheus_remote_storage_* series show what it could not send.
+  - job_name: agent
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+    relabel_configs:
+      - target_label: instance
+        replacement: ${AGENT_SERVER_NAME}
+    metric_relabel_configs:
+      # Only what tells whether the agent works and sends (about 80 series instead of 700).
+      - source_labels: [__name__]
+        regex: "process_.*|prometheus_build_info|prometheus_agent_.*|prometheus_remote_storage_.*|prometheus_wal_watcher_.*"
+        action: keep
+
+  # The server: CPU, memory, disks.
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+    relabel_configs:
+      - target_label: instance
+        replacement: ${AGENT_SERVER_NAME}
+
+  # Every container on the server: CPU, memory against its limit, network, restarts.
+  - job_name: cadvisor
+    # cAdvisor stamps samples with the time it last read a container (every 30 s); those stamps repeat or go
+    # backwards between scrapes and get dropped, so the scrape time is used instead.
+    honor_timestamps: false
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    relabel_configs:
+      - target_label: instance
+        replacement: ${AGENT_SERVER_NAME}
+    metric_relabel_configs:
+      # Named containers only (the server as a whole comes from node_exporter).
+      - source_labels: [name]
+        regex: ".+"
+        action: keep
+      # The figures the dashboards and alerts use, about 20 series per container instead of 150.
+      - source_labels: [__name__]
+        regex: "container_(cpu_usage_seconds_total|cpu_cfs_periods_total|cpu_cfs_throttled_periods_total|memory_working_set_bytes|memory_usage_bytes|memory_rss|memory_cache|spec_memory_limit_bytes|spec_cpu_quota|spec_cpu_period|network_receive_bytes_total|network_transmit_bytes_total|fs_reads_bytes_total|fs_writes_bytes_total|start_time_seconds|last_seen|oom_events_total|health_state)"
+        action: keep

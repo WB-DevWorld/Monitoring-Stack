@@ -1,0 +1,4 @@
+# Real settings live in Dokploy, never in the repository.
+.env
+*.env
+!.env.example

@@ -1,0 +1,235 @@
+# Unit tests for rules/general.yml: each alert fires on the data it is meant for, with its wording, and stays
+# quiet otherwise. scripts/validate.sh runs them with promtool from the pinned Prometheus image.
+# promtool's clock starts at 0 (1970-01-01), so the timestamps are small numbers.
+rule_files:
+  - ../rules/general.yml
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels: { severity: none }
+            exp_annotations:
+              summary: "Monitoring is working (this alert always fires)"
+              description: "This alert is always on. Alertmanager passes it to the heartbeat check (HEARTBEAT_URL) about every two minutes and never emails it. When the heartbeat service stops hearing it, the monitoring server, Prometheus or Alertmanager has stopped, and the heartbeat service tells you instead."
+
+  # The root disk of the app server fills to 85%; a nearly full tmpfs does not count; memory stays fine.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{server="app-1", instance="app-1", job="node", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '50x3 15x10'
+      - series: 'node_filesystem_size_bytes{server="app-1", instance="app-1", job="node", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '100x13'
+      - series: 'node_filesystem_readonly{server="app-1", instance="app-1", job="node", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '0x13'
+      - series: 'node_filesystem_avail_bytes{server="app-1", instance="app-1", job="node", device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: '1x13'
+      - series: 'node_filesystem_size_bytes{server="app-1", instance="app-1", job="node", device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: '100x13'
+      - series: 'node_filesystem_readonly{server="app-1", instance="app-1", job="node", device="tmpfs", fstype="tmpfs", mountpoint="/run"}'
+        values: '0x13'
+      - series: 'node_memory_MemAvailable_bytes{server="app-1", instance="app-1", job="node"}'
+        values: '50x13'
+      - series: 'node_memory_MemTotal_bytes{server="app-1", instance="app-1", job="node"}'
+        values: '100x13'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HostDiskAlmostFull
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HostDiskAlmostFull
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node, device: /dev/sda1, fstype: ext4, mountpoint: / }
+            exp_annotations:
+              summary: "app-1: the disk at / is 85% full"
+              description: "More than 80% of the disk mounted at / on app-1 is used. Old Docker images and build cache are the usual cause (`docker system df` shows them; `docker image prune` and `docker builder prune` free them). Never delete Docker volumes: they hold the databases and stored files."
+      - eval_time: 10m
+        alertname: HostMemoryHigh
+        exp_alerts: []
+
+  # Memory at 95% for 12 minutes fires after 10; a short spike does not.
+  - interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{server="monitoring", instance="monitoring", job="node"}'
+        values: '5x12'
+      - series: 'node_memory_MemTotal_bytes{server="monitoring", instance="monitoring", job="node"}'
+        values: '100x12'
+      - series: 'node_memory_MemAvailable_bytes{server="app-1", instance="app-1", job="node"}'
+        values: '5 5 5 50x9'
+      - series: 'node_memory_MemTotal_bytes{server="app-1", instance="app-1", job="node"}'
+        values: '100x12'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: HostMemoryHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HostMemoryHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, server: monitoring, instance: monitoring, job: node }
+            exp_annotations:
+              summary: "monitoring: 95% of the memory has been in use for 10 minutes"
+              description: "Less than 10% of the memory on monitoring has been free for 10 minutes. The kernel will soon stop processes that ask for more. The \"Host and containers\" dashboard shows which containers use it."
+
+  # One OOM kill on the host, and one in a container.
+  - interval: 1m
+    input_series:
+      - series: 'node_vmstat_oom_kill{server="app-1", instance="app-1", job="node"}'
+        values: '3x5 4x10'
+      - series: 'container_oom_events_total{server="app-1", instance="app-1", job="cadvisor", name="poii-staging-abc123-web-1", image="web"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HostOutOfMemoryKill
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: HostOutOfMemoryKill
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node }
+            exp_annotations:
+              summary: "app-1: a process was stopped because it ran out of memory"
+              description: "In the last 10 minutes the kernel on app-1 stopped 1 process(es) for lack of memory, usually a container that reached its memory limit. `docker ps -a` and `docker inspect --format '{{.State.OOMKilled}}' <container>` show which one; the \"Host and containers\" dashboard shows each container's memory against its limit."
+      - eval_time: 8m
+        alertname: ContainerOutOfMemory
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: cadvisor, name: poii-staging-abc123-web-1, image: web }
+            exp_annotations:
+              summary: "app-1: the container poii-staging-abc123-web-1 ran out of memory"
+              description: "A process in poii-staging-abc123-web-1 on app-1 was stopped because the container reached its memory limit. Raise the limit in that service's environment in Dokploy, or find out why it needs more."
+
+  # A container seen restarting 3 times in 15 minutes; one restarted once by hand stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{server="app-1", instance="app-1", job="cadvisor", name="poii-staging-abc123-api-1", image="api"}'
+        values: '100 100 200 200 300 300 400 400 400 400'
+      - series: 'container_start_time_seconds{server="app-1", instance="app-1", job="cadvisor", name="poii-staging-abc123-web-1", image="web"}'
+        values: '100 100 100 500 500 500 500 500 500 500'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ContainerRestarting
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: cadvisor, name: poii-staging-abc123-api-1, image: api }
+            exp_annotations:
+              summary: "app-1: the container poii-staging-abc123-api-1 keeps restarting"
+              description: "The container poii-staging-abc123-api-1 on app-1 was seen restarting 3 times in 15 minutes, so it is crashing and Docker keeps starting it again. Its log in Dokploy (the service's Logs tab) shows why."
+
+  # node_exporter on the app server stops answering; POII's API is left to PoiiApiDown.
+  - interval: 1m
+    input_series:
+      - series: 'up{server="app-1", instance="app-1", job="node"}'
+        values: '1 1 0 0 0 0 0 0 0'
+      - series: 'up{server="app-1", instance="poii-api-internal:3001", job="poii-api", environment="staging"}'
+        values: '0x8'
+      - series: 'up{server="app-1", instance="app-1", job="agent"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node }
+            exp_annotations:
+              summary: "app-1: node cannot be read"
+              description: "Prometheus or the agent on app-1 has not been able to read node (app-1) for 5 minutes. That exporter or service is stopped, or it cannot be reached. Its container's log in Dokploy shows more."
+      - eval_time: 8m
+        alertname: AgentSilent
+        exp_alerts: []
+
+  # The agent on app-1 sends for 10 minutes, then stops; app-2 keeps sending. Its series counts as gone 5 minutes
+  # after its last sample (Prometheus's lookback), so the alert fires at about 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{server="app-1", instance="app-1", job="agent"}'
+        values: '1x10'
+      - series: 'up{server="app-2", instance="app-2", job="agent"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AgentSilent
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AgentSilent
+        exp_alerts:
+          - exp_labels: { severity: critical, server: app-1 }
+            exp_annotations:
+              summary: "app-1: the monitoring agent has sent nothing for 5 minutes"
+              description: "No data from the agent on app-1 has arrived for 5 minutes. The agent may be stopped, the server may be down, or it cannot reach https://<GRAFANA_HOST>/api/v1/write (password, certificate or network). While this lasts, no other alert about that server can fire. The agent keeps up to 6 hours of data and sends it once it can."
+      - eval_time: 16m
+        alertname: NoAgentData
+        exp_alerts: []
+
+  # No agent at all.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: NoAgentData
+        exp_alerts:
+          - exp_labels: { severity: critical, job: agent }
+            exp_annotations:
+              summary: "No monitoring agent has sent anything for 5 minutes"
+              description: "Not a single agent has sent data to this server for 5 minutes. Either no agent is set up yet, or every agent has stopped or cannot reach https://<GRAFANA_HOST>/api/v1/write."
+
+  # Staging's health page fails for 3 minutes; production fails once only. Grafana's certificate has 10 days left.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{server="monitoring", job="blackbox-http", instance="https://poii-staging.example.com/health/ready"}'
+        values: '1 1 0 0 0 0'
+      - series: 'probe_success{server="monitoring", job="blackbox-http", instance="https://poii.example.com/health/ready"}'
+        values: '1 0 1 1 1 1'
+      - series: 'probe_ssl_earliest_cert_expiry{server="monitoring", job="blackbox-http", instance="https://ops.example.com/api/health"}'
+        values: '864000+0x15'
+      - series: 'probe_ssl_earliest_cert_expiry{server="monitoring", job="blackbox-http", instance="https://poii.example.com/health/ready"}'
+        values: '5184000+0x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ProbeFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ProbeFailing
+        exp_alerts:
+          - exp_labels: { severity: critical, server: monitoring, job: blackbox-http, instance: "https://poii-staging.example.com/health/ready" }
+            exp_annotations:
+              summary: "https://poii-staging.example.com/health/ready is not answering correctly"
+              description: "For 2 minutes the check from the monitoring server to https://poii-staging.example.com/health/ready has failed: no answer, a status other than 200, or an invalid certificate. People using that address are probably affected."
+      - eval_time: 12m
+        alertname: CertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, server: monitoring, job: blackbox-http, instance: "https://ops.example.com/api/health" }
+            exp_annotations:
+              summary: "The certificate of https://ops.example.com/api/health expires in 9d 23h 48m 0s"
+              description: "The HTTPS certificate of https://ops.example.com/api/health expires in less than 14 days. Traefik renews Let's Encrypt certificates 30 days before they expire, so renewal is failing: check the Traefik log in Dokploy, that the DNS record still points at the server and that Cloudflare does not proxy it."
+
+  # The staging database cannot be reached; production's connections are at 90%.
+  - interval: 1m
+    input_series:
+      - series: 'pg_up{server="app-1", job="poii-postgres", instance="poii-db-internal:5432", environment="staging", env="staging"}'
+        values: '0x12'
+      - series: 'pg_up{server="app-1", job="poii-postgres", instance="poii-db-internal:5432", environment="production", env="production"}'
+        values: '1x12'
+      - series: 'pg_stat_activity_count{server="app-1", job="poii-postgres", environment="production", datname="poii", state="idle"}'
+        values: '60x12'
+      - series: 'pg_stat_activity_count{server="app-1", job="poii-postgres", environment="production", datname="poii", state="active"}'
+        values: '30x12'
+      - series: 'pg_settings_max_connections{server="app-1", job="poii-postgres", environment="production"}'
+        values: '100x12'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels: { severity: critical, server: app-1, job: poii-postgres, instance: "poii-db-internal:5432", environment: staging, env: staging }
+            exp_annotations:
+              summary: "app-1: the staging database cannot be read"
+              description: "The PostgreSQL exporter for staging on app-1 has not been able to connect for 5 minutes. The database is down, or the monitoring role's password or connection string (POII_*_POSTGRES_DSN in the agent's environment) is wrong."
+      - eval_time: 11m
+        alertname: PostgresConnectionsHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, environment: production }
+            exp_annotations:
+              summary: "app-1: the production database uses 90% of its connections"
+              description: "More than 80% of the database's allowed connections have been open for 10 minutes. When none are left, new requests fail."

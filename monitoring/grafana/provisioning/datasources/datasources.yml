@@ -1,0 +1,27 @@
+# Grafana's data sources, provisioned at start (not editable in the UI). Both are reached on the stack's private
+# network; neither is published.
+apiVersion: 1
+prune: true
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 30s
+      prometheusType: Prometheus
+      prometheusVersion: 3.16.0
+  # Shows the alerts Prometheus sends, and lets you silence them, under Alerting in Grafana.
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

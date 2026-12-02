@@ -1,0 +1,5 @@
+# Grafana for the monitoring server, with its data sources and dashboards built in (built from the repository
+# root). grafana/grafana 13.3.2 (the OSS image), multi-arch index digest read on 2026-12-02.
+FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+COPY monitoring/grafana/provisioning/ /etc/grafana/provisioning/
+COPY monitoring/grafana/dashboards/ /etc/grafana/dashboards/

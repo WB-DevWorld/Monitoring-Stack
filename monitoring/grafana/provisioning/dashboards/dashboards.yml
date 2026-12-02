@@ -1,0 +1,13 @@
+# The dashboards in monitoring/grafana/dashboards, built into the image and loaded into the folder "Monitoring".
+# Changes made in the UI cannot be saved over them: change the JSON in the repository and redeploy (or save a
+# copy under another name in Grafana).
+apiVersion: 1
+providers:
+  - name: monitoring-stack
+    folder: Monitoring
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /etc/grafana/dashboards

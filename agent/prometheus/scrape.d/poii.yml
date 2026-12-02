@@ -1,0 +1,55 @@
+# POII (WB-DevWorld/POII): the API's /metrics and, when switched on, its PostgreSQL, one scrape job per
+# environment. POII's alert rules (poii-alerts.yml on the monitoring server) expect job="poii-api" and an
+# `environment` label; `env` carries the same value.
+#
+# Each environment is reached through its own relay container (poii-<environment>-relay in compose.yaml), which is
+# the only container joined to that environment's private Docker network. Staging and production both call their
+# API poii-api-internal, so one container joined to both networks could not tell them apart.
+#
+# A job's target list is /tmp/rendered/targets/<profile>.json: a copy of targets/<profile>.json when the Compose
+# profile of that name is in COMPOSE_PROFILES, an empty list otherwise (entrypoint.sh), so a switched-off
+# environment is simply not scraped.
+scrape_configs:
+  - job_name: poii-api-staging
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/rendered/tokens/POII_STAGING_METRICS_TOKEN
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/poii-staging.json]
+    relabel_configs:
+      - target_label: job
+        replacement: poii-api
+      - target_label: instance
+        replacement: poii-api-internal:3001
+
+  - job_name: poii-api-production
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/rendered/tokens/POII_PRODUCTION_METRICS_TOKEN
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/poii-production.json]
+    relabel_configs:
+      - target_label: job
+        replacement: poii-api
+      - target_label: instance
+        replacement: poii-api-internal:3001
+
+  - job_name: poii-postgres-staging
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/poii-staging-db.json]
+    relabel_configs:
+      - target_label: job
+        replacement: poii-postgres
+      - target_label: instance
+        replacement: poii-db-internal:5432
+
+  - job_name: poii-postgres-production
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/poii-production-db.json]
+    relabel_configs:
+      - target_label: job
+        replacement: poii-postgres
+      - target_label: instance
+        replacement: poii-db-internal:5432

@@ -1,0 +1,1 @@
+[{"targets": ["poii-production-postgres:9187"], "labels": {"environment": "production", "env": "production"}}]

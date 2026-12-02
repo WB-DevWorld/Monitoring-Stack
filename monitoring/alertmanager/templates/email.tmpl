@@ -1,0 +1,21 @@
+{{/* Plain-text alert email: what happened in words, then the labels. ${GRAFANA_HOST} is filled in at start. */}}
+{{ define "ops.email.subject" -}}
+[{{ if eq .Status "firing" }}ALERT{{ else }}RESOLVED{{ end }}] {{ if .CommonAnnotations.summary }}{{ .CommonAnnotations.summary }}{{ else }}{{ .CommonLabels.alertname }} ({{ len .Alerts }}){{ end }}
+{{- end }}
+
+{{ define "ops.email.text" -}}
+{{ range .Alerts.Firing -}}
+ALERT: {{ .Annotations.summary }}
+{{ .Annotations.description }}
+Since {{ .StartsAt.UTC.Format "2006-01-02 15:04" }} UTC.
+Labels: {{ range .Labels.SortedPairs }}{{ .Name }}={{ .Value }} {{ end }}
+
+{{ end -}}
+{{ range .Alerts.Resolved -}}
+RESOLVED: {{ .Annotations.summary }}
+From {{ .StartsAt.UTC.Format "2006-01-02 15:04" }} to {{ .EndsAt.UTC.Format "2006-01-02 15:04" }} UTC.
+Labels: {{ range .Labels.SortedPairs }}{{ .Name }}={{ .Value }} {{ end }}
+
+{{ end -}}
+Open alerts, silences and dashboards: https://${GRAFANA_HOST}/alerting/list
+{{- end }}

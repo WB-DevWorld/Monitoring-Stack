@@ -1,0 +1,2 @@
+# Settings the agent needs when the Compose profile poii-production is on (one name per line).
+POII_PRODUCTION_METRICS_TOKEN

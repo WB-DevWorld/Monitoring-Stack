@@ -40,6 +40,8 @@ No server address, password or token is in this repository. Every setting is an 
 | `blackbox` | `prom/blackbox-exporter:v0.29.1` + config | Checks each address in `PROBE_URLS` and Grafana's own `https://${GRAFANA_HOST}/api/health` from outside: answer 200, valid certificate, days until it expires. |
 | `node-exporter` | `prom/node-exporter:v1.13.1` | CPU, memory and disks of the monitoring server. |
 | `write-gateway` | `nginx:1.30.8-alpine` + config | The only way from the internet to Prometheus: `POST https://${GRAFANA_HOST}/api/v1/write` with basic auth. Anything else gets 401, 403 or 404. |
+| `glitchtip` | `glitchtip/glitchtip:6.2.6` | Optional (profile `errors`): error tracking at `https://${ERRORS_HOST}/`, see "Error tracking". |
+| `glitchtip-db` | `postgres:18.7-alpine` | Optional (profile `errors`): GlitchTip's own database, on a private network with GlitchTip only. |
 
 ### App server (`agent/compose.yaml`)
 
@@ -80,6 +82,9 @@ limit" panels of the *Host and containers* dashboard show the real figures.
 | node-exporter | 48 MB | 0.25 | about 8 MiB |
 | write-gateway | 32 MB | 0.25 | 2.4–2.6 MiB |
 | **Total** | **1280 MB** | | **about 310–355 MiB** |
+| glitchtip (profile `errors`) | 512 MB | 0.5 | about 178 MiB idle (measured locally on 2026-12-02, right after its first start) |
+| glitchtip-db (profile `errors`) | 192 MB | 0.5 | about 60 MiB idle |
+| **Total with error tracking** | **1984 MB** | | **about 550–600 MiB** |
 
 Dokploy's Traefik and the operating system come on top, which leaves well over 1.5 GB free. Disk: Prometheus keeps
 at most 12 GB (`PROMETHEUS_RETENTION_SIZE`); the images take about 2.8 GB (Grafana's alone is about 2 GB).
@@ -414,25 +419,61 @@ them here):
 
 ## Error tracking
 
-There is no error tracker (no GlitchTip or Sentry) yet. What covers errors today:
+GlitchTip (MIT licence, takes Sentry's ingest protocol) runs on the monitoring server when `COMPOSE_PROFILES=errors`
+is set in the monitoring service's Environment. It is one container (web and background worker together) plus its
+own PostgreSQL. It has no Valkey or Redis: its task queue and cache live in PostgreSQL, which is slower but needs
+less memory. Version 6.2.6 is pinned; 7.0 came out in November 2026 and is a separate upgrade, after its release
+notes are read.
+
+**What POII sends** (POII's `docs/runbooks/error-tracking.md`): only server errors (5xx) and unexpected job
+failures, from POII's own small reporter (no Sentry SDK). Each event has the error's class, POII's error code, the
+route *template* (`/v1/sources/:id`, never the real path or query), the request id, the method, the release
+(commit) and the stack frames as function, file and line. Never request or response bodies, headers, cookies,
+query strings, user names, addresses, source text or titles. POII sends nothing while its
+`POII_ERROR_TRACKING_DSN` is empty.
+
+What still covers errors without it, or when it is down:
 
 - POII's metrics count every server error (5xx) by route and by error code, failed background jobs by kind, and
   failed backups. `PoiiHighErrorRate`, `PoiiJobsFailing` and `PoiiBackupFailed` email about them; the *POII
   overview* dashboard shows which route and which code.
-- POII's API writes an `api.error` log line with the request id for each 5xx. The container's log is in Dokploy
-  (the service's **Logs** tab); search it for the request id.
+- POII's API writes an `api.error` log line with the request id for each 5xx (Dokploy, the service's **Logs** tab).
 - `ContainerRestarting`, `ContainerOutOfMemory` and `ProbeFailing` catch crashes and outages that leave no metric.
 
-Not covered, for later:
+Not covered: errors in the browser (POII's web pages); they would need a public key in the pages and a change of
+POII's Content-Security-Policy, and are a later step.
 
-- Errors are not grouped into issues with a stack trace, and nobody is told about a *new kind* of error.
-- Errors in the browser (POII's web pages) are not seen at all.
-- Logs are per container, kept only as long as Docker's log rotation keeps them, and cannot be searched across
-  containers or time.
+### Switching it on (the owner's steps)
 
-Options when this matters: self-hosted GlitchTip (Sentry-compatible; needs PostgreSQL and Redis, on the order of
-0.5–1 GB of memory) with a filter that drops request bodies and source text before anything is sent, as ADR-0015 §8
-requires; or Loki with an agent for searchable logs. Either is a separate decision, with its memory reported first.
+1. **DNS** (Cloudflare, DNS only, like `ops`): an `A` record `errors` pointing at the monitoring server's address.
+2. **Environment** of the monitoring service in Dokploy. Add:
+   ```
+   COMPOSE_PROFILES=errors
+   ERRORS_HOST=errors.cetechbpa.com
+   GLITCHTIP_SECRET_KEY=<openssl rand -hex 32>
+   GLITCHTIP_DB_PASSWORD=<openssl rand -hex 24>
+   ```
+   Optional: `GLITCHTIP_EMAIL_URL=smtp://<user>:<password>@<host>:587` so GlitchTip can email about new issues and
+   password resets (the same SMTP account as the alerts; a password with `@`, `:` or `/` must be URL-encoded). Without
+   it GlitchTip sends no email.
+   Save, then **Deploy**. The first start creates GlitchTip's tables and takes a minute or two.
+3. **The first user, right away.** Self-signup is off after the first user, so create that user before anyone else
+   can: in Dokploy, the monitoring service, **Terminal** (or the server's terminal), choose the `glitchtip`
+   container and `sh`, then run `./manage.py createsuperuser` and answer with your email and a new password. Check:
+   `https://errors.cetechbpa.com/` shows the sign-in page, and your email and password sign you in.
+4. **Organisation and project.** In GlitchTip: create an organisation (for example `CETECH`), then a project
+   `poii-staging` with platform **Node.js**. Under the project's **Settings → Client Keys (DSN)**, copy the DSN
+   (`https://<key>@errors.cetechbpa.com/<number>`). Later, a second project `poii-production` with its own DSN.
+5. **POII staging's Environment**, once POII's error-tracking PR is merged and deployed:
+   `POII_ERROR_TRACKING_DSN=<that DSN>` and `POII_ERROR_TRACKING_ENVIRONMENT=staging`; deploy POII staging. POII's
+   `docs/runbooks/error-tracking.md` says how to check that a test error arrives.
+6. **Alerts** (optional): in the project's **Settings → Alerts**, an email alert for new issues.
+
+To switch it off: empty `POII_ERROR_TRACKING_DSN` in POII and deploy POII. To remove GlitchTip: remove `errors` from
+`COMPOSE_PROFILES` and deploy; its data stays in the `glitchtip-db` volume until the volume is deleted.
+
+GlitchTip keeps events for 30 days (`GLITCHTIP_RETENTION_DAYS`). Its database is not backed up: losing it loses
+only error history.
 
 ## Keeping it up to date
 

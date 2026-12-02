@@ -49,6 +49,9 @@ SMTP_PORT=587
 ALERT_EMAIL_FROM=monitoring@example.test
 ALERT_EMAIL_TO=owner@example.test
 HEARTBEAT_URL=https://heartbeat.example.test/ping
+ERRORS_HOST=errors.example.test
+GLITCHTIP_SECRET_KEY=$secret
+GLITCHTIP_DB_PASSWORD=$secret
 EOF
 cat > "$work/agent.env" <<EOF
 AGENT_SERVER_NAME=validate
@@ -67,6 +70,7 @@ grep -v -E '^(COMPOSE_PROFILES|POII_)' "$work/agent.env" > "$work/agent-base.env
 
 step "docker compose config"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml config -q && echo "monitoring: ok" || fail "monitoring/compose.yaml"
+docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors config -q && echo "monitoring, errors profile: ok" || fail "monitoring/compose.yaml (errors profile)"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml config -q && echo "agent, all profiles: ok" || fail "agent/compose.yaml (all profiles)"
 docker compose -p "$project-a" --env-file "$benv" -f agent/compose.yaml config -q && echo "agent, no profiles: ok" || fail "agent/compose.yaml (no profiles)"
 

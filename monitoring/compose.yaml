@@ -6,13 +6,15 @@
 # What is reachable from outside, both through Traefik on this server and nothing else (no service publishes a port):
 #   https://${GRAFANA_HOST}/              Grafana (domain added in Dokploy's Domains tab, service grafana, port 3000)
 #   https://${GRAFANA_HOST}/api/v1/write  the agents' remote write, through write-gateway (labels below, basic auth)
+#   https://${ERRORS_HOST}/               GlitchTip, only with COMPOSE_PROFILES=errors (labels below)
 #
 # The configuration files are built into small images on top of the pinned upstream images (each service's
 # Dockerfile), never mounted from the checkout: Dokploy deletes and re-clones the checkout on every deploy, which
 # would empty a mounted folder under a running container. Build context is the repository root (..) because the
 # start scripts share shared/config-lib.sh.
 #
-# Memory: the limits below add up to 1.28 GB (README.md, "Memory"); each can be changed in the Environment tab.
+# Memory: the limits below add up to 1.28 GB, and 1.98 GB with the errors profile (README.md, "Memory"); each can be
+# changed in the Environment tab.
 
 x-logging: &logging
   driver: json-file
@@ -196,9 +198,88 @@ services:
       retries: 3
     logging: *logging
 
+  # --- Error tracking (optional, COMPOSE_PROFILES=errors; README.md "Error tracking") --------------------------
+  # GlitchTip (MIT), which takes Sentry's ingest protocol, in one container (web and worker together, no Valkey: the
+  # task queue and cache live in its PostgreSQL). Reached only through Traefik at https://${ERRORS_HOST}/: the UI,
+  # and the ingest path POII's API and web server post to. Self-signup closes after the first user; create that user
+  # from the container's terminal right after the first deploy (README.md).
+  glitchtip:
+    image: glitchtip/glitchtip:6.2.6@sha256:a3d8eb1b36c1e1603d55ab32711ea3dd8115874742a781a57391a62a16e0dff6
+    profiles: [errors]
+    restart: unless-stopped
+    depends_on:
+      glitchtip-db:
+        condition: service_healthy
+    environment:
+      SERVER_ROLE: all_in_one
+      VALKEY_URL: ""
+      DATABASE_URL: postgres://glitchtip:${GLITCHTIP_DB_PASSWORD:-}@glitchtip-db:5432/glitchtip
+      DATABASE_POOL_MAX_SIZE: "5"
+      SECRET_KEY: ${GLITCHTIP_SECRET_KEY:-}
+      GLITCHTIP_DOMAIN: https://${ERRORS_HOST:-errors.invalid}
+      ALLOWED_HOSTS: ${ERRORS_HOST:-errors.invalid}
+      CSRF_TRUSTED_ORIGINS: https://${ERRORS_HOST:-errors.invalid}
+      DEFAULT_FROM_EMAIL: ${ALERT_EMAIL_FROM:-}
+      # smtp://user:password@host:587 (URL-encode the password), or consolemail:// for no email.
+      EMAIL_URL: ${GLITCHTIP_EMAIL_URL:-consolemail://}
+      ENABLE_USER_REGISTRATION: "False"
+      ENABLE_ORGANIZATION_CREATION: "False"
+      ENABLE_ADMIN: "False"
+      ENABLE_OPENAPI: "False"
+      GLITCHTIP_ENABLE_MCP: "False"
+      GLITCHTIP_ENABLE_DUCKDB: "False"
+      GLITCHTIP_ENABLE_LOGS: "False"
+      # The uptime check is the outside service's job (README.md step 7 and POII's uptime runbook).
+      GLITCHTIP_ENABLE_UPTIME: "False"
+      GLITCHTIP_RETENTION_DAYS: ${GLITCHTIP_RETENTION_DAYS:-30}
+      GRANIAN_WORKERS: "1"
+      SECURE_HSTS_SECONDS: "31536000"
+      LOG_LEVEL: WARNING
+    volumes:
+      - glitchtip-uploads:/code/uploads
+    # errors: its database; egress: email; dokploy-network: Traefik reaches it there.
+    networks: [errors, egress, dokploy-network]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.routers.ops-errors.rule=Host(`${ERRORS_HOST:-errors.invalid}`)
+      - traefik.http.routers.ops-errors.entrypoints=websecure
+      - traefik.http.routers.ops-errors.tls.certresolver=letsencrypt
+      - traefik.http.routers.ops-errors.service=ops-errors
+      - traefik.http.services.ops-errors.loadbalancer.server.port=8000
+    mem_limit: ${GLITCHTIP_MEMORY_LIMIT:-512m}
+    cpus: ${GLITCHTIP_CPUS:-0.5}
+    logging: *logging
+
+  glitchtip-db:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    profiles: [errors]
+    restart: unless-stopped
+    # GlitchTip's tables are partitioned and need more locks than PostgreSQL allows by default (its install docs).
+    command: ["postgres", "-c", "max_locks_per_transaction=512", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
+    environment:
+      POSTGRES_USER: glitchtip
+      POSTGRES_DB: glitchtip
+      POSTGRES_PASSWORD: ${GLITCHTIP_DB_PASSWORD:-}
+    volumes:
+      - glitchtip-db:/var/lib/postgresql
+    networks: [errors]
+    shm_size: 64m
+    mem_limit: ${GLITCHTIP_DB_MEMORY_LIMIT:-192m}
+    cpus: ${GLITCHTIP_DB_CPUS:-0.5}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "glitchtip", "-d", "glitchtip"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
 networks:
   # Private to the stack, no way out.
   backend:
+    internal: true
+  # GlitchTip and its database only.
+  errors:
     internal: true
   # For the services that must reach the internet (email, heartbeat, probes).
   egress: {}
@@ -210,3 +291,5 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  glitchtip-uploads:
+  glitchtip-db:

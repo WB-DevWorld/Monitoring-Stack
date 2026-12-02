@@ -207,8 +207,27 @@ after step 6. POII needs a version with `GET /metrics` (POII PR #154).
 ### 6. The token in POII
 
 In Dokploy, POII staging's Compose service, **Environment**: add `POII_METRICS_TOKEN=<the same token>` and save,
-then **Deploy** POII staging (POII's `docs/runbooks/monitoring.md`). Check: the *POII overview* dashboard,
-environment `staging`, shows requests and the running version.
+then **Deploy** POII staging (POII's `docs/runbooks/monitoring.md`). The token must be at least 32 characters,
+or POII's API refuses to start. Check: the *POII overview* dashboard, environment `staging`, shows requests and
+the running version.
+
+If `PoiiApiDown` keeps firing, run this on the app server (Dokploy, server terminal). It prints the token's
+length and an HTTP status, never the token. Replace the two app names with yours:
+
+```sh
+A=poii-monitoring-agent-t0hoo2; P=poii-staging-r1nyqs
+docker exec $P-api-1 sh -c 'echo "token length: ${#POII_METRICS_TOKEN}"'
+R=$(docker inspect $A-poii-staging-relay-1 --format '{{range $k,$v := .NetworkSettings.Networks}}{{if eq $k "'$A'_exporters"}}{{$v.IPAddress}}{{end}}{{end}}')
+docker exec $A-agent-1 sh -c "wget -S -O /dev/null --header \"Authorization: Bearer \$(cat /tmp/rendered/tokens/POII_STAGING_METRICS_TOKEN)\" http://$R:3001/metrics 2>&1 | head -2"
+```
+
+- `token length: 0`: POII's API has no token. Fix the Environment line's name, save, and **Deploy** POII.
+- `404`: the same cause.
+- `401`: the two tokens differ.
+- `200 OK`: the alert clears within a few minutes.
+
+The relay is addressed by its IP because busybox `wget` in the agent image may not resolve its name. Prometheus
+itself resolves it.
 
 ### 7. The heartbeat check (healthchecks.io)
 

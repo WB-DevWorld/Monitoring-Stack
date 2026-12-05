@@ -1,5 +1,6 @@
 # Alert rules for the servers, containers, probes and the monitoring itself (ADR-0015 §8 of POII asks for disk,
-# memory, certificate expiry and the outside view of /health; POII's own rules are in poii-alerts.yml).
+# memory at 85%, sustained CPU at 80%, certificate expiry and the outside view of /health; POII's own rules are in
+# poii-alerts.yml and poii-targets.yml).
 # Unit tests: monitoring/prometheus/tests/general.test.yml (scripts/validate.sh runs them).
 #
 # Labels the rules rely on: `server` (which machine), `job`, `instance`; cAdvisor's `name` (the container name,
@@ -38,15 +39,33 @@ groups:
             `docker builder prune` free them). Never delete Docker volumes: they hold the databases and stored files.
 
       - alert: HostMemoryHigh
-        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.90
+        # ADR-0015 §8 of POII: 85%. One alert per server, so there is no second one at a higher figure.
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.85
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.server }}: {{ $value | humanizePercentage }} of the memory has been in use for 10 minutes"
           description: >-
-            Less than 10% of the memory on {{ $labels.server }} has been free for 10 minutes. The kernel will soon
-            stop processes that ask for more. The "Host and containers" dashboard shows which containers use it.
+            Less than 15% of the memory on {{ $labels.server }} has been free for 10 minutes. If it keeps growing, the
+            kernel stops processes that ask for more (HostOutOfMemoryKill). The "Host and containers" dashboard shows
+            which containers use it.
+
+      - alert: HostCpuHigh
+        # ADR-0015 §8 of POII: sustained CPU at 80%. The share of all the server's cores that was not idle over the
+        # last 5 minutes (time waiting for the disk, and time the host's other guests took, count as busy): the
+        # "CPU busy" figure of the "Host and containers" dashboard. Above 80% for 15 minutes in a row, so a deploy, a
+        # backup or an import that ends sooner passes.
+        expr: 1 - avg without (cpu, mode) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: the CPU is {{ $value | humanizePercentage }} busy and has been above 80% for 15 minutes"
+          description: >-
+            More than 80% of the CPU of {{ $labels.server }} (all its cores together) has been busy for 15 minutes,
+            so requests wait for it and slow down. The "Host and containers" dashboard shows which containers use it
+            ("CPU by container"); a long import or backup, or a process stuck in a loop, is the usual cause.
 
       - alert: HostOutOfMemoryKill
         expr: increase(node_vmstat_oom_kill[10m]) > 0

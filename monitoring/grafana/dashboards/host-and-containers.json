@@ -277,7 +277,7 @@
     {
       "type": "gauge",
       "title": "Memory in use",
-      "description": "HostMemoryHigh alerts above 90% for 10 minutes.",
+      "description": "HostMemoryHigh alerts above 85% for 10 minutes.",
       "targets": [
         {
           "refId": "A",
@@ -310,7 +310,7 @@
               },
               {
                 "color": "red",
-                "value": 0.9
+                "value": 0.85
               }
             ]
           },
@@ -428,7 +428,7 @@
     {
       "type": "timeseries",
       "title": "CPU busy",
-      "description": "",
+      "description": "HostCpuHigh alerts when this stays above 80% for 15 minutes (the alert averages over 5 minutes).",
       "targets": [
         {
           "refId": "A",

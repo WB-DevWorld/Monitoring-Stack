@@ -51,28 +51,87 @@ tests:
         alertname: HostMemoryHigh
         exp_alerts: []
 
-  # Memory at 95% for 12 minutes fires after 10; a short spike does not.
+  # Memory at 87% (above 85%, below the 90% this alert used to need) for 12 minutes fires at 10 minutes exactly, not
+  # at 9; a 3-minute spike to 95% does not, nor does 84% for 12 minutes.
   - interval: 1m
     input_series:
       - series: 'node_memory_MemAvailable_bytes{server="monitoring", instance="monitoring", job="node"}'
-        values: '5x12'
+        values: '13x12'
       - series: 'node_memory_MemTotal_bytes{server="monitoring", instance="monitoring", job="node"}'
         values: '100x12'
       - series: 'node_memory_MemAvailable_bytes{server="app-1", instance="app-1", job="node"}'
         values: '5 5 5 50x9'
       - series: 'node_memory_MemTotal_bytes{server="app-1", instance="app-1", job="node"}'
         values: '100x12'
+      - series: 'node_memory_MemAvailable_bytes{server="app-2", instance="app-2", job="node"}'
+        values: '16x12'
+      - series: 'node_memory_MemTotal_bytes{server="app-2", instance="app-2", job="node"}'
+        values: '100x12'
     alert_rule_test:
       - eval_time: 9m
         alertname: HostMemoryHigh
         exp_alerts: []
-      - eval_time: 11m
+      - eval_time: 10m
         alertname: HostMemoryHigh
         exp_alerts:
           - exp_labels: { severity: warning, server: monitoring, instance: monitoring, job: node }
             exp_annotations:
-              summary: "monitoring: 95% of the memory has been in use for 10 minutes"
-              description: "Less than 10% of the memory on monitoring has been free for 10 minutes. The kernel will soon stop processes that ask for more. The \"Host and containers\" dashboard shows which containers use it."
+              summary: "monitoring: 87% of the memory has been in use for 10 minutes"
+              description: "Less than 15% of the memory on monitoring has been free for 10 minutes. If it keeps growing, the kernel stops processes that ask for more (HostOutOfMemoryKill). The \"Host and containers\" dashboard shows which containers use it."
+      - eval_time: 12m
+        alertname: HostMemoryHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, server: monitoring, instance: monitoring, job: node }
+            exp_annotations:
+              summary: "monitoring: 87% of the memory has been in use for 10 minutes"
+              description: "Less than 15% of the memory on monitoring has been free for 10 minutes. If it keeps growing, the kernel stops processes that ask for more (HostOutOfMemoryKill). The \"Host and containers\" dashboard shows which containers use it."
+
+  # CPU. app-1 (2 cores) is 85% busy from the start: one core is never idle, the other idle 18 s a minute (70% busy),
+  # so the figure is the average of the cores, not the busiest or the idlest one. rate() has its two samples at 1m,
+  # so the condition holds from 1m and the alert fires at 16m exactly (15 minutes later), not at 15m. app-2 is
+  # 90% busy for 10 minutes and then idle: never 15 minutes in a row, so it stays quiet. On monitoring one core of two
+  # is stuck at 100% and the other idle (50% in all), and app-3 stays at 75%: neither fires.
+  - interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{server="app-1", instance="app-1", job="node", cpu="0", mode="idle"}'
+        values: '0+0x20'
+      - series: 'node_cpu_seconds_total{server="app-1", instance="app-1", job="node", cpu="0", mode="user"}'
+        values: '0+60x20'
+      - series: 'node_cpu_seconds_total{server="app-1", instance="app-1", job="node", cpu="1", mode="idle"}'
+        values: '0+18x20'
+      - series: 'node_cpu_seconds_total{server="app-1", instance="app-1", job="node", cpu="1", mode="user"}'
+        values: '0+42x20'
+      - series: 'node_cpu_seconds_total{server="app-2", instance="app-2", job="node", cpu="0", mode="idle"}'
+        values: '0+6x10 120+60x10'
+      - series: 'node_cpu_seconds_total{server="app-2", instance="app-2", job="node", cpu="1", mode="idle"}'
+        values: '0+6x10 120+60x10'
+      - series: 'node_cpu_seconds_total{server="monitoring", instance="monitoring", job="node", cpu="0", mode="idle"}'
+        values: '0+0x20'
+      - series: 'node_cpu_seconds_total{server="monitoring", instance="monitoring", job="node", cpu="1", mode="idle"}'
+        values: '0+60x20'
+      - series: 'node_cpu_seconds_total{server="app-3", instance="app-3", job="node", cpu="0", mode="idle"}'
+        values: '0+15x20'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HostCpuHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: HostCpuHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: HostCpuHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node }
+            exp_annotations:
+              summary: "app-1: the CPU is 85% busy and has been above 80% for 15 minutes"
+              description: "More than 80% of the CPU of app-1 (all its cores together) has been busy for 15 minutes, so requests wait for it and slow down. The \"Host and containers\" dashboard shows which containers use it (\"CPU by container\"); a long import or backup, or a process stuck in a loop, is the usual cause."
+      - eval_time: 20m
+        alertname: HostCpuHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node }
+            exp_annotations:
+              summary: "app-1: the CPU is 85% busy and has been above 80% for 15 minutes"
+              description: "More than 80% of the CPU of app-1 (all its cores together) has been busy for 15 minutes, so requests wait for it and slow down. The \"Host and containers\" dashboard shows which containers use it (\"CPU by container\"); a long import or backup, or a process stuck in a loop, is the usual cause."
 
   # One OOM kill on the host, and one in a container.
   - interval: 1m

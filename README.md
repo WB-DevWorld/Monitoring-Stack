@@ -373,7 +373,8 @@ From `monitoring/prometheus/rules/general.yml` (written here):
 |---|---|---|
 | Watchdog | none | Always; goes only to the heartbeat check, never by email. |
 | HostDiskAlmostFull | warning | A disk of a server is more than 80% full, for 5 minutes. |
-| HostMemoryHigh | warning | More than 90% of a server's memory is in use, for 10 minutes. |
+| HostMemoryHigh | warning | More than 85% of a server's memory is in use, for 10 minutes. |
+| HostCpuHigh | warning | More than 80% of a server's CPU (all cores together, averaged over 5 minutes) is busy, for 15 minutes. |
 | HostOutOfMemoryKill | warning | The kernel stopped a process for lack of memory in the last 10 minutes. |
 | ContainerRestarting | warning | A container was seen restarting at least twice in 15 minutes. |
 | ContainerOutOfMemory | warning | A container reached its memory limit in the last 10 minutes. |

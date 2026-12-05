@@ -4,12 +4,14 @@
 #   - both Compose files, with test settings, with and without the optional profiles;
 #   - builds every image, then runs each start script in its check mode: promtool check config (monitoring
 #     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay);
-#   - promtool check rules, and promtool test rules for rules/general.yml;
-#   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml) against the
-#     copy in monitoring/prometheus/rules/poii-alerts.yml;
+#   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
+#     rules for rules/general.yml;
+#   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
+#     poii-targets.test.yml) against the copies in monitoring/prometheus/rules/, each test file taken from the POII
+#     commit its copy names; and a note when a copy differs from POII's <git ref> (default HEAD);
 #   - that the dashboards are valid JSON (when python3 or python is available).
 #
-#   scripts/validate.sh [<path to a POII checkout>]
+#   scripts/validate.sh [<path to a POII checkout> [<git ref, default HEAD>]]
 #
 # It starts no service and calls no server. The images it builds are removed at the end.
 set -euo pipefail
@@ -96,20 +98,43 @@ check "$project-a-agent" "$benv"
 check "$project-a-poii-staging-relay" "$aenv" -e RELAY_UPSTREAM=poii-api-internal:3001 -e RELAY_PATH=/metrics
 
 step "alert rules"
+# Every rule file Prometheus loads (prometheus.yml: /etc/prometheus/rules/*.yml).
+rule_files=()
+for f in monitoring/prometheus/rules/*.yml; do rule_files+=("rules/${f##*/}"); done
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
-  check rules rules/general.yml rules/poii-alerts.yml || fail "promtool check rules"
+  check rules "${rule_files[@]}" || fail "promtool check rules"
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
   test rules tests/general.test.yml || fail "promtool test rules (general)"
+# POII's rule files, copied here by scripts/refresh-poii-rules.sh; their tests stay in POII.
 if [ $# -ge 1 ]; then
   poii=$(host_path "$1")
-  mkdir -p "$work/poii-rules"
-  cp monitoring/prometheus/rules/poii-alerts.yml "$work/poii-rules/poii-alerts.yml"
-  git -C "$poii" show HEAD:infra/monitoring/poii-alerts.test.yml > "$work/poii-rules/poii-alerts.test.yml"
-  docker run --rm --entrypoint promtool -v "$(host_path "$work/poii-rules"):/p:ro" -w /p "$prometheus_image" \
-    test rules poii-alerts.test.yml || fail "POII's own rule tests against the copy"
-  if ! diff -q <(git -C "$poii" show HEAD:infra/monitoring/poii-alerts.yml) <(sed '1,5d' monitoring/prometheus/rules/poii-alerts.yml) >/dev/null; then
-    echo "NOTE: the copy differs from POII's HEAD; run scripts/refresh-poii-rules.sh $poii"
-  fi
+  ref=${2:-HEAD}
+  for name in poii-alerts poii-targets; do
+    copy=monitoring/prometheus/rules/$name.yml
+    if [ ! -f "$copy" ]; then
+      fail "$copy is missing; run scripts/refresh-poii-rules.sh $1 $ref"
+      continue
+    fi
+    # The tests of the very commit the copy came from (line 2 of its header), so copy and tests always match.
+    commit=$(sed -n '2s/^# \([0-9a-f]\{40\}\) .*/\1/p' "$copy")
+    if [ -z "$commit" ] || ! git -C "$poii" cat-file -e "$commit:infra/monitoring/$name.test.yml" 2>/dev/null; then
+      fail "$copy: no POII commit with infra/monitoring/$name.test.yml named in its header (fetch POII, or refresh)"
+      continue
+    fi
+    dir="$work/poii-rules-$name"
+    mkdir -p "$dir"
+    cp "$copy" "$dir/$name.yml"
+    git -C "$poii" show "$commit:infra/monitoring/$name.test.yml" > "$dir/$name.test.yml"
+    if docker run --rm --entrypoint promtool -v "$(host_path "$dir"):/p:ro" -w /p "$prometheus_image" \
+      test rules "$name.test.yml"; then
+      echo "POII's own tests for $name.yml (POII ${commit:0:7}) against the copy: ok"
+    else
+      fail "POII's own tests for $name.yml against the copy"
+    fi
+    if ! diff -q <(git -C "$poii" show "$ref:infra/monitoring/$name.yml" 2>/dev/null) <(sed '1,5d' "$copy") >/dev/null; then
+      echo "NOTE: $copy differs from POII's $ref; run scripts/refresh-poii-rules.sh $1 $ref"
+    fi
+  done
 else
   echo "(no POII checkout given: POII's own rule tests skipped)"
 fi

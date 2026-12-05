@@ -402,6 +402,24 @@ From `monitoring/prometheus/rules/poii-alerts.yml` (POII's own rules, copied unc
 | PoiiAiSpendNearCap | warning | AI spend and reservations are above 80% of the month's cap. |
 | PoiiMetricsPartUnreadable | warning | POII cannot read part of its own figures. |
 
+From `monitoring/prometheus/rules/poii-targets.yml` (POII's ADR-0015 speed and error targets, copied unchanged from
+POII; see below): the 7-day figures as recording rules `poii:..._7d`, per environment, recomputed every 5 minutes,
+and warnings when a figure misses its target with enough traffic behind it, for an hour. POII's
+`docs/runbooks/monitoring.md` explains the figures and what to do about each alert.
+
+| Alert | Severity | Fires when, over the last 7 days |
+|---|---|---|
+| PoiiReadsSlowerThanTarget | warning | Under 95% of reads answered within 300 ms (at least 500 reads). |
+| PoiiWritesSlowerThanTarget | warning | Under 95% of writes answered within 800 ms (at least 500 writes). |
+| PoiiErrorShareAboveTarget | warning | 0.5% or more of the API's answers were server errors (at least 5,000 requests). |
+| PoiiPageLcpAboveTarget | warning | Under 75% of page views on a device class showed their content (LCP) within 2.5 s (at least 100 views). |
+| PoiiPageInpAboveTarget | warning | Under 75% of page views on a device class answered a tap or click (INP) within 200 ms (at least 100 views). |
+| PoiiPageClsAboveTarget | warning | Under 75% of page views on a device class kept their layout shift (CLS) at 0.1 or less (at least 100 views). |
+| PoiiWebErrorShareAboveTarget | warning | 0.5% or more of signed-in page loads in the web app failed (at least 5,000 page loads). |
+
+A 7-day figure recovers only as the bad days leave the window, so these can keep firing for up to a week after a fix;
+POII's runbook says how to check the fix over one day and silence the alert meanwhile.
+
 `AgentSilent` holds back `TargetDown` and `PoiiApiDown` for the same server, so a dead agent sends one email, not
 many.
 
@@ -478,10 +496,15 @@ only error history.
 
 ## Keeping it up to date
 
-- **POII's rules.** `monitoring/prometheus/rules/poii-alerts.yml` is a copy of POII's `infra/monitoring/poii-alerts.yml`;
-  its header names the POII commit it came from. Whenever POII changes that file, run
-  `scripts/refresh-poii-rules.sh <path to a POII checkout> [<git ref>]`, then `scripts/validate.sh <same path>`
-  (which also runs POII's own tests for those rules against the copy), commit, and deploy the monitoring service.
+- **POII's rules.** `monitoring/prometheus/rules/poii-alerts.yml` and `poii-targets.yml` are copies of POII's
+  `infra/monitoring/poii-alerts.yml` and `poii-targets.yml`, both from the same POII commit, which each header names.
+  Whenever POII changes either file, fetch POII, run `scripts/refresh-poii-rules.sh <path to a POII checkout>
+  origin/main`, then `scripts/validate.sh <same path> origin/main` (which also runs POII's own tests for both files
+  against the copies, from the commit the copies came from), commit, and deploy the monitoring service. Never edit
+  the copies here: a change goes to POII through a pull request, then comes here with the next refresh.
+- **Cost of POII's targets.** Every 5 minutes the `poii-targets` and `poii-targets-web-errors` groups read 7 days
+  of POII's request, page timing and web error samples. `prometheus_rule_group_last_duration_seconds{rule_group=~".*;poii-targets.*"}`
+  in Grafana's Explore says how long a round of each takes; both should stay far below 5 minutes (300 s).
 - **Images.** Each image is pinned as `name:version@sha256:<digest>` (in the Dockerfiles and in the two
   `compose.yaml` files). To update one, change both the version and the digest;
   `docker buildx imagetools inspect <name>:<version>` prints the digest. Check the dashboards after a Grafana update.
@@ -492,14 +515,16 @@ only error history.
 
 ## Validation
 
-`scripts/validate.sh [<path to a POII checkout>]` needs only Docker (it works in Git Bash on Windows). It starts no
-service and calls no server:
+`scripts/validate.sh [<path to a POII checkout> [<git ref>]]` needs only Docker (it works in Git Bash on Windows). It
+starts no service and calls no server:
 
 - `docker compose config` for both parts (the agent with all profiles and with none);
 - builds every image and runs each start script in check mode: `promtool check config` (with the rules),
   `promtool check config --agent`, `amtool check-config`, `nginx -t` for the gateway and the relay;
-- `promtool check rules`, `promtool test rules` for `general.yml` (`monitoring/prometheus/tests/`), and with a POII
-  checkout POII's own rule tests against the copy;
+- `promtool check rules` for every file in `monitoring/prometheus/rules/`, `promtool test rules` for `general.yml`
+  (`monitoring/prometheus/tests/`), and with a POII checkout POII's own tests for `poii-alerts.yml` and
+  `poii-targets.yml` against the copies (taken from the POII commit each copy names), with a note when a copy differs
+  from POII's `<git ref>` (default `HEAD`);
 - that the dashboards are valid JSON.
 
 Checked once by hand on 2026-12-02, with both parts running locally behind a Traefik like Dokploy's and stand-ins
@@ -520,11 +545,11 @@ healthchecks.io, and POII's real `/metrics` (POII PR #154).
 README.md
 shared/config-lib.sh                       helpers for the start scripts (checks, rendering, secret files)
 scripts/validate.sh                        the checks above
-scripts/refresh-poii-rules.sh              copies POII's rules with a header naming the commit
+scripts/refresh-poii-rules.sh              copies POII's two rule files with a header naming the commit
 monitoring/
   compose.yaml, .env.example
   prometheus/    Dockerfile, entrypoint.sh, prometheus.yml, rules/general.yml, rules/poii-alerts.yml,
-                 tests/general.test.yml
+                 rules/poii-targets.yml, tests/general.test.yml
   alertmanager/  Dockerfile, entrypoint.sh, alertmanager.yml.tmpl, templates/email.tmpl
   blackbox/      Dockerfile, blackbox.yml
   grafana/       Dockerfile, provisioning/datasources/datasources.yml, provisioning/dashboards/dashboards.yml,

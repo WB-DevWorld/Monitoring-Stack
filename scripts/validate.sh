@@ -5,7 +5,7 @@
 #   - builds every image, then runs each start script in its check mode: promtool check config (monitoring
 #     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay);
 #   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
-#     rules for rules/general.yml;
+#     rules for rules/general.yml and rules/app-alarms.yml;
 #   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
 #     poii-targets.test.yml) against the copies in monitoring/prometheus/rules/, each test file taken from the POII
 #     commit its copy names; and a note when a copy differs from POII's <git ref> (default HEAD);
@@ -46,6 +46,7 @@ GRAFANA_SECRET_KEY=$secret
 REMOTE_WRITE_USERNAME=agent
 REMOTE_WRITE_PASSWORD=$secret
 PROBE_URLS=https://one.example.test/health/ready,https://two.example.test/health/ready
+ALARM_URLS=https://one.example.test/health/alerts
 SMTP_HOST=smtp.example.test
 SMTP_PORT=587
 ALERT_EMAIL_FROM=monitoring@example.test
@@ -104,7 +105,7 @@ for f in monitoring/prometheus/rules/*.yml; do rule_files+=("rules/${f##*/}"); d
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
   check rules "${rule_files[@]}" || fail "promtool check rules"
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
-  test rules tests/general.test.yml || fail "promtool test rules (general)"
+  test rules tests/general.test.yml tests/app-alarms.test.yml || fail "promtool test rules (general, app-alarms)"
 # POII's rule files, copied here by scripts/refresh-poii-rules.sh; their tests stay in POII.
 if [ $# -ge 1 ]; then
   poii=$(host_path "$1")

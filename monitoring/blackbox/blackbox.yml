@@ -1,5 +1,5 @@
 # blackbox_exporter on the monitoring server: the HTTPS checks of the public addresses (PROBE_URLS and Grafana's
-# own host). One module: a GET that must answer 200 over valid HTTPS, without following redirects. The exporter
+# own host). `https_health`: a GET that must answer 200 over valid HTTPS, without following redirects. The exporter
 # reports the certificate's expiry (probe_ssl_earliest_cert_expiry), which the certificate alert reads.
 modules:
   https_health:
@@ -14,3 +14,33 @@ modules:
       ip_protocol_fallback: true
       headers:
         User-Agent: ops-monitoring-probe
+
+  # The alarm_* modules read an app's alarm state (ALARM_URLS), JSON such as
+  #   {"status":"attention","checks":{"serverErrors":"attention","signInFailures":"ok"}}
+  # and "fail" (probe_failed_due_to_regex 1) when the page says what the module is named after. "recent" (over, but
+  # within the last 12 hours) is meant for checks that run rarely and is ignored here. AccessLobby: ADR 036.
+  alarm_server_errors:
+    prober: http
+    timeout: 15s
+    http: &alarm
+      method: GET
+      valid_status_codes: [200]
+      fail_if_not_ssl: true
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true
+      headers:
+        User-Agent: ops-monitoring-probe
+      fail_if_body_matches_regexp: ['"serverErrors"\s*:\s*"attention"']
+  alarm_failed_sign_ins:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *alarm
+      fail_if_body_matches_regexp: ['"signInFailures"\s*:\s*"attention"']
+  alarm_unwatched:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *alarm
+      fail_if_body_matches_regexp: ['"signInFailures"\s*:\s*"unknown"']

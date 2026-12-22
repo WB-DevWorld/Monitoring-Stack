@@ -37,7 +37,7 @@ No server address, password or token is in this repository. Every setting is an 
 | `prometheus` | `prom/prometheus:v3.16.0` + config | Receives the agents' data (`--web.enable-remote-write-receiver`), reads blackbox, node-exporter and Alertmanager, keeps 30 days and at most 12 GB, evaluates the rules in `monitoring/prometheus/rules/`. Internal network only. |
 | `alertmanager` | `prom/alertmanager:v0.35.1` + config | Sends plain-text alert email over SMTP; sends the always-firing `Watchdog` alert to `HEARTBEAT_URL` (healthchecks.io). |
 | `grafana` | `grafana/grafana:13.3.2` + provisioning | Dashboards at `https://${GRAFANA_HOST}/`. Data sources and the three dashboards are provisioned from this repository and read-only. No anonymous access, no sign-up, admin password from the environment, no calls home. |
-| `blackbox` | `prom/blackbox-exporter:v0.29.1` + config | Checks each address in `PROBE_URLS` and Grafana's own `https://${GRAFANA_HOST}/api/health` from outside: answer 200, valid certificate, days until it expires. |
+| `blackbox` | `prom/blackbox-exporter:v0.29.1` + config | Checks each address in `PROBE_URLS` and Grafana's own `https://${GRAFANA_HOST}/api/health` from outside: answer 200, valid certificate, days until it expires. Also reads the alarm pages in `ALARM_URLS`. |
 | `node-exporter` | `prom/node-exporter:v1.13.1` | CPU, memory and disks of the monitoring server. |
 | `write-gateway` | `nginx:1.30.8-alpine` + config | The only way from the internet to Prometheus: `POST https://${GRAFANA_HOST}/api/v1/write` with basic auth. Anything else gets 401, 403 or 404. |
 | `glitchtip` | `glitchtip/glitchtip:6.2.6` | Optional (profile `errors`): error tracking at `https://${ERRORS_HOST}/`, see "Error tracking". |
@@ -385,6 +385,17 @@ From `monitoring/prometheus/rules/general.yml` (written here):
 | CertificateExpiringSoon | warning | A checked certificate expires within 14 days. |
 | PostgresDown | critical | postgres_exporter cannot connect, for 5 minutes. |
 | PostgresConnectionsHigh | warning | More than 80% of the database's connections are open, for 10 minutes. |
+
+From `monitoring/prometheus/rules/app-alarms.yml` (written here), for the pages in `ALARM_URLS`, where an app reports
+its own alarm state (AccessLobby's `/health/alerts`, its ADR 036):
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| AppServerErrors | critical | The app reports too many server errors in the last 30 minutes. |
+| AppFailedSignIns | warning | The app reports too many failed sign-ins in the last 30 minutes. |
+| AppSignInsUnwatched | warning | The app has been unable to read its sign-in figures, for 10 minutes after it first says so. |
+
+A page that is missing or down raises none of these; `ProbeFailing` covers the app through `PROBE_URLS`.
 
 From `monitoring/prometheus/rules/poii-alerts.yml` (POII's own rules, copied unchanged from POII; see below):
 

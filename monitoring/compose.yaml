@@ -38,6 +38,7 @@ services:
     environment:
       GRAFANA_HOST: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
       PROBE_URLS: ${PROBE_URLS:-}
+      ALARM_URLS: ${ALARM_URLS:-}
     volumes:
       - prometheus-data:/prometheus
     networks: [backend]

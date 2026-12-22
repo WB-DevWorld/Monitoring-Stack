@@ -1,0 +1,39 @@
+# Alerts from the alarm states that apps publish themselves (ALARM_URLS; blackbox.yml's alarm_* modules).
+# The app decides what "too many" means and answers one word per check, so there are no counts here. A page that is
+# missing or down gives 0, not an alarm: ProbeFailing covers the app's addresses.
+# Unit tests: monitoring/prometheus/tests/app-alarms.test.yml.
+groups:
+  - name: app-alarms
+    rules:
+      - alert: AppServerErrors
+        expr: probe_failed_due_to_regex{job="alarm-server-errors"} == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} reports too many server errors"
+          description: >-
+            The app counted too many server errors in the last 30 minutes (AccessLobby: 5 or more). People are
+            probably seeing error pages. For AccessLobby, the API and web container logs name the route
+            ("http.server_error" and "web.server_error"). This ends once a 30-minute window is below the limit.
+
+      - alert: AppFailedSignIns
+        expr: probe_failed_due_to_regex{job="alarm-failed-sign-ins"} == 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} reports too many failed sign-ins"
+          description: >-
+            Too many sign-ins failed in the last 30 minutes (AccessLobby: 30 or more). Many accounts from one address
+            suggests someone is guessing passwords; one app or one error code suggests a broken setting. For
+            AccessLobby, Keycloak's user events show which.
+
+      - alert: AppSignInsUnwatched
+        expr: probe_failed_due_to_regex{job="alarm-unwatched"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} cannot count failed sign-ins"
+          description: >-
+            The app has not been able to read its sign-in service's figures for 20 minutes, so failed sign-ins go
+            unnoticed. For AccessLobby, the API cannot reach Keycloak's private metrics address.

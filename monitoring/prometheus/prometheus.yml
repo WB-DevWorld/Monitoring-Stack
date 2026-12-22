@@ -1,6 +1,6 @@
 # Prometheus on the monitoring server. Built into the image (monitoring/prometheus/Dockerfile); the start script
-# (entrypoint.sh) writes only the list of public addresses to probe, /tmp/rendered/probes.json, from PROBE_URLS
-# and GRAFANA_HOST.
+# (entrypoint.sh) writes only the lists of public addresses: /tmp/rendered/probes.json from PROBE_URLS and
+# GRAFANA_HOST, and /tmp/rendered/alarms.json from ALARM_URLS.
 #
 # Labels: every series carries `server`, the machine it describes. This server's own targets get
 # server="monitoring" below; each agent adds its own name (AGENT_SERVER_NAME) to everything it sends.
@@ -58,3 +58,69 @@ scrape_configs:
         replacement: blackbox:9115
       - target_label: server
         replacement: monitoring
+
+  # Alarm states: small public pages (ALARM_URLS) where an app says whether it sees too many errors or failed
+  # sign-ins. One job per question, because blackbox_exporter answers only "does the page say this". Only that answer
+  # is kept, so these pages add nothing to the probe alerts and dashboards; the app's PROBE_URLS cover those.
+  - job_name: alarm-server-errors
+    scrape_interval: 1m
+    metrics_path: /probe
+    params:
+      module: [alarm_server_errors]
+    file_sd_configs:
+      - files: [/tmp/rendered/alarms.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+      - target_label: server
+        replacement: monitoring
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: probe_failed_due_to_regex
+        action: keep
+
+  - job_name: alarm-failed-sign-ins
+    scrape_interval: 1m
+    metrics_path: /probe
+    params:
+      module: [alarm_failed_sign_ins]
+    file_sd_configs:
+      - files: [/tmp/rendered/alarms.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+      - target_label: server
+        replacement: monitoring
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: probe_failed_due_to_regex
+        action: keep
+
+  - job_name: alarm-unwatched
+    scrape_interval: 1m
+    metrics_path: /probe
+    params:
+      module: [alarm_unwatched]
+    file_sd_configs:
+      - files: [/tmp/rendered/alarms.json]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+      - target_label: server
+        replacement: monitoring
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: probe_failed_due_to_regex
+        action: keep

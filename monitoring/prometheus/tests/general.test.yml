@@ -46,7 +46,7 @@ tests:
           - exp_labels: { severity: warning, server: app-1, instance: app-1, job: node, device: /dev/sda1, fstype: ext4, mountpoint: / }
             exp_annotations:
               summary: "app-1: the disk at / is 85% full"
-              description: "More than 80% of the disk mounted at / on app-1 is used. Old Docker images and build cache are the usual cause (`docker system df` shows them; `docker image prune` and `docker builder prune` free them). Never delete Docker volumes: they hold the databases and stored files."
+              description: "More than 80% of the disk mounted at / on app-1 is used. Old Docker images and build cache are the usual cause (`docker system df` shows them). Each team removes only its own old images. Never delete Docker volumes: they hold the databases and stored files."
       - eval_time: 10m
         alertname: HostMemoryHigh
         exp_alerts: []
@@ -292,3 +292,39 @@ tests:
             exp_annotations:
               summary: "app-1: the production database uses 90% of its connections"
               description: "More than 80% of the database's allowed connections have been open for 10 minutes. When none are left, new requests fail."
+
+  # The 75 GB disk of 23 December: 0.38 GB free asks everyone to hold builds. A small 25 GB disk with 10 GB free does not.
+  # A second disk of 100 GB counts too. The exporter's own /etc/hosts, which has the size of the main disk, does not.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/"}'
+        values: '14e9x3 0.38e9x5'
+      - series: 'node_filesystem_size_bytes{server="staging", fstype="ext4", mountpoint="/"}'
+        values: '75e9x9'
+      - series: 'node_filesystem_avail_bytes{server="monitoring", fstype="ext4", mountpoint="/"}'
+        values: '10e9x9'
+      - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/etc/hosts"}'
+        values: '14e9x3 0.38e9x5'
+      - series: 'node_filesystem_size_bytes{server="staging", fstype="ext4", mountpoint="/etc/hosts"}'
+        values: '75e9x9'
+      - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/mnt/data"}'
+        values: '90e9x3 5e9x5'
+      - series: 'node_filesystem_size_bytes{server="staging", fstype="ext4", mountpoint="/mnt/data"}'
+        values: '100e9x9'
+      - series: 'node_filesystem_size_bytes{server="monitoring", fstype="ext4", mountpoint="/"}'
+        values: '25e9x9'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: HostDiskHoldBuilds
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: HostDiskHoldBuilds
+        exp_alerts:
+          - exp_labels: { severity: critical, server: staging, fstype: ext4, mountpoint: / }
+            exp_annotations:
+              summary: "staging: only 380MB free on the disk at /"
+              description: "Less than 10 GB (as df -h shows it) is free on the disk at / of staging. If it is the main disk (/), start no build or deploy there until space is freed. If it is another disk, pause copies to it."
+          - exp_labels: { severity: critical, server: staging, fstype: ext4, mountpoint: /mnt/data }
+            exp_annotations:
+              summary: "staging: only 5GB free on the disk at /mnt/data"
+              description: "Less than 10 GB (as df -h shows it) is free on the disk at /mnt/data of staging. If it is the main disk (/), start no build or deploy there until space is freed. If it is another disk, pause copies to it."

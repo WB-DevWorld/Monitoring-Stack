@@ -356,6 +356,11 @@ On a server that already runs the agent (example: an app `shop` with an environm
    app from `agent/compose.yaml` runs there.
 3. It appears in *Host and containers* under its name, and `AgentSilent` watches it from its first data on.
 
+On a server with many projects, Docker can run out of automatic network ranges. The deploy then stops with "all
+predefined address pools have been fully subnetted". Use the compose path `./agent/compose.fixed-networks.yaml` there:
+the same agent, with two fixed ranges (`AGENT_EGRESS_SUBNET` and `AGENT_EXPORTERS_SUBNET`). First check that nothing on
+that server uses them: `docker network inspect $(docker network ls -q) --format '{{.Name}} {{.IPAM.Config}}'`.
+
 `AgentSilent` remembers a server for 7 days. When a server is retired on purpose, silence it for that long:
 `amtool silence add --alertmanager.url=http://localhost:9093 alertname=AgentSilent server=<name> --duration=7d
 --comment="retired"` in the Alertmanager container.
@@ -616,7 +621,7 @@ hold. To take a copy, in the server's terminal:
 `scripts/validate.sh [<path to a POII checkout> [<git ref>]]` needs only Docker (it works in Git Bash on Windows). It
 starts no service and calls no server:
 
-- `docker compose config` for both parts (the agent with all profiles and with none);
+- `docker compose config` for both parts (the agent with all profiles, with none and with fixed networks);
 - builds every image and runs each start script in check mode: `promtool check config` (with the rules),
   `promtool check config --agent`, `amtool check-config`, `nginx -t` for the gateway and the relay, and the settings
   of Umami and its clean-up;
@@ -664,6 +669,7 @@ monitoring/
   umami-cleanup/ Dockerfile, cleanup.sh, cleanup.sql
 agent/
   compose.yaml, .env.example
+  compose.fixed-networks.yaml, networks.fixed.yaml   the same agent for a server without free network ranges
   prometheus/    Dockerfile, entrypoint.sh, prometheus.yml.tmpl, scrape.d/poii.yml,
                  targets/poii-*.json and poii-*.requires
   relay/         Dockerfile, start.sh, nginx.conf.tmpl

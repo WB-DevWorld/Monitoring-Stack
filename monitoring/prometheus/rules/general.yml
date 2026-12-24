@@ -35,8 +35,21 @@ groups:
           summary: "{{ $labels.server }}: the disk at {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
           description: >-
             More than 80% of the disk mounted at {{ $labels.mountpoint }} on {{ $labels.server }} is used. Old Docker
-            images and build cache are the usual cause (`docker system df` shows them; `docker image prune` and
-            `docker builder prune` free them). Never delete Docker volumes: they hold the databases and stored files.
+            images and build cache are the usual cause (`docker system df` shows them). Each team removes only its own
+            old images. Never delete Docker volumes: they hold the databases and stored files.
+
+      - alert: HostDiskHoldBuilds
+        # Servers with a disk over 60 GB. On 24 December 2026 builds used about 8 GB in 90 minutes, so 10 GB leaves time to react.
+        expr: |
+          node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} < 10 * 1024^3
+          and node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} > 60e9
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: only {{ $value | humanize }}B free. Hold builds and deploys"
+          description: >-
+            Less than 10 GB (as df -h shows it) is free on {{ $labels.server }}. Start no build or deploy there until space is freed.
 
       - alert: HostMemoryHigh
         # ADR-0015 §8 of POII: 85%. One alert per server, so there is no second one at a higher figure.

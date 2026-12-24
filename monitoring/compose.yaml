@@ -7,14 +7,15 @@
 #   https://${GRAFANA_HOST}/              Grafana (domain added in Dokploy's Domains tab, service grafana, port 3000)
 #   https://${GRAFANA_HOST}/api/v1/write  the agents' remote write, through write-gateway (labels below, basic auth)
 #   https://${ERRORS_HOST}/               GlitchTip, only with COMPOSE_PROFILES=errors (labels below)
+#   https://${VISITS_HOST}/               Umami, only with COMPOSE_PROFILES=visits (labels below)
 #
 # The configuration files are built into small images on top of the pinned upstream images (each service's
 # Dockerfile), never mounted from the checkout: Dokploy deletes and re-clones the checkout on every deploy, which
 # would empty a mounted folder under a running container. Build context is the repository root (..) because the
 # start scripts share shared/config-lib.sh.
 #
-# Memory: the limits below add up to 1.28 GB, and 1.98 GB with the errors profile (README.md, "Memory"); each can be
-# changed in the Environment tab.
+# Memory: the limits below add up to 1.28 GB, 1.98 GB with the errors profile and 2.72 GB with errors and visits
+# (README.md, "Memory"); each can be changed in the Environment tab.
 
 x-logging: &logging
   driver: json-file
@@ -275,12 +276,125 @@ services:
       retries: 10
     logging: *logging
 
+  # --- Visit statistics (optional, COMPOSE_PROFILES=visits; README.md "Visit statistics") -----------------------
+  # Umami (MIT), one installation for every shop and app: each is a "website" in it with its own id. Reached only
+  # through Traefik at https://${VISITS_HOST}/: the dashboard, the tracker script, and /api/send, which each site's own
+  # server passes its visitors' page views to. No cookies; Umami does not store the visitor's address.
+  umami:
+    build:
+      context: ..
+      dockerfile: monitoring/umami/Dockerfile
+    profiles: [visits]
+    restart: unless-stopped
+    depends_on:
+      umami-db:
+        condition: service_healthy
+    environment:
+      VISITS_HOST: ${VISITS_HOST:-}
+      UMAMI_DB_PASSWORD: ${UMAMI_DB_PASSWORD:-}
+      # Only used while the first user still has Umami's well-known password (monitoring/umami/first-password.mjs).
+      UMAMI_ADMIN_PASSWORD: ${UMAMI_ADMIN_PASSWORD:-}
+      APP_SECRET: ${UMAMI_APP_SECRET:-}
+      # The sites' servers pass the visitor's address in this header, because Traefik here replaces X-Forwarded-For
+      # and X-Real-Ip with the address of the server that calls. When it is missing, Umami reads Cloudflare's
+      # CF-Connecting-IP, which Traefik leaves alone.
+      CLIENT_IP_HEADER: x-visitor-ip
+      # The same visitor gets a new number every day, so nobody can be followed from one day to the next.
+      SALT_ROTATION: ${UMAMI_SALT_ROTATION:-daily}
+      # Nothing leaves this server: no usage reports to Umami, no update check, no site icons from outside.
+      DISABLE_TELEMETRY: "1"
+      DISABLE_UPDATES: "1"
+      PRIVATE_MODE: "1"
+    # visits: its database; dokploy-network: Traefik reaches it there.
+    networks: [visits, dokploy-network]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=dokploy-network
+      - traefik.http.services.ops-visits.loadbalancer.server.port=3000
+      - traefik.http.routers.ops-visits.rule=Host(`${VISITS_HOST:-visits.invalid}`)
+      - traefik.http.routers.ops-visits.entrypoints=websecure
+      - traefik.http.routers.ops-visits.tls.certresolver=letsencrypt
+      - traefik.http.routers.ops-visits.service=ops-visits
+      # Signing in: at most 10 tries a minute from one address.
+      - traefik.http.routers.ops-visits-login.rule=Host(`${VISITS_HOST:-visits.invalid}`) && PathPrefix(`/api/auth/login`)
+      - traefik.http.routers.ops-visits-login.priority=1000
+      - traefik.http.routers.ops-visits-login.entrypoints=websecure
+      - traefik.http.routers.ops-visits-login.tls.certresolver=letsencrypt
+      - traefik.http.routers.ops-visits-login.service=ops-visits
+      - traefik.http.routers.ops-visits-login.middlewares=ops-visits-login
+      - traefik.http.middlewares.ops-visits-login.ratelimit.average=10
+      - traefik.http.middlewares.ops-visits-login.ratelimit.period=1m
+      - traefik.http.middlewares.ops-visits-login.ratelimit.burst=10
+    mem_limit: ${UMAMI_MEMORY_LIMIT:-512m}
+    cpus: ${UMAMI_CPUS:-0.5}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/heartbeat"]
+      # Traefik passes nothing on until this answers, so ask often: it shortens the gap after a restart.
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 6
+    logging: *logging
+
+  umami-db:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    profiles: [visits]
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=32MB", "-c", "max_connections=30"]
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_DB: umami
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD:-}
+    volumes:
+      - umami-db:/var/lib/postgresql
+    networks: [visits]
+    shm_size: 64m
+    mem_limit: ${UMAMI_DB_MEMORY_LIMIT:-192m}
+    cpus: ${UMAMI_DB_CPUS:-0.5}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "umami", "-d", "umami"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logging
+
+  # Deletes visit records past UMAMI_RETENTION_MONTHS once a day; Umami itself keeps everything forever.
+  umami-cleanup:
+    build:
+      context: ..
+      dockerfile: monitoring/umami-cleanup/Dockerfile
+    profiles: [visits]
+    restart: unless-stopped
+    depends_on:
+      # Healthy means Umami has made its tables.
+      umami:
+        condition: service_healthy
+    environment:
+      UMAMI_DB_PASSWORD: ${UMAMI_DB_PASSWORD:-}
+      UMAMI_RETENTION_MONTHS: ${UMAMI_RETENTION_MONTHS:-25}
+    networks: [visits]
+    read_only: true
+    tmpfs: ["/tmp:size=4m"]
+    mem_limit: ${UMAMI_CLEANUP_MEMORY_LIMIT:-32m}
+    cpus: ${UMAMI_CLEANUP_CPUS:-0.25}
+    healthcheck:
+      # The last clean-up that worked is less than 49 hours old.
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/last-success -mmin -2940 2>/dev/null)\""]
+      interval: 5m
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging: *logging
+
 networks:
   # Private to the stack, no way out.
   backend:
     internal: true
   # GlitchTip and its database only.
   errors:
+    internal: true
+  # Umami, its database and its clean-up only.
+  visits:
     internal: true
   # For the services that must reach the internet (email, heartbeat, probes).
   egress: {}
@@ -294,3 +408,4 @@ volumes:
   grafana-data:
   glitchtip-uploads:
   glitchtip-db:
+  umami-db:

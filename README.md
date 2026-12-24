@@ -42,6 +42,9 @@ No server address, password or token is in this repository. Every setting is an 
 | `write-gateway` | `nginx:1.30.8-alpine` + config | The only way from the internet to Prometheus: `POST https://${GRAFANA_HOST}/api/v1/write` with basic auth. Anything else gets 401, 403 or 404. |
 | `glitchtip` | `glitchtip/glitchtip:6.2.6` | Optional (profile `errors`): error tracking at `https://${ERRORS_HOST}/`, see "Error tracking". |
 | `glitchtip-db` | `postgres:18.7-alpine` | Optional (profile `errors`): GlitchTip's own database, on a private network with GlitchTip only. |
+| `umami` | `umamisoftware/umami:3.5.1` + start script | Optional (profile `visits`): visit statistics at `https://${VISITS_HOST}/` for every shop and app, see "Visit statistics". |
+| `umami-db` | `postgres:18.7-alpine` | Optional (profile `visits`): Umami's own database, on a private network with Umami and its clean-up only. |
+| `umami-cleanup` | `postgres:18.7-alpine` + script | Optional (profile `visits`): deletes visit records past `UMAMI_RETENTION_MONTHS` once a day. |
 
 ### App server (`agent/compose.yaml`)
 
@@ -85,8 +88,14 @@ limit" panels of the *Host and containers* dashboard show the real figures.
 | glitchtip (profile `errors`) | 512 MB | 0.5 | about 178 MiB idle (measured locally on 2026-12-02, right after its first start) |
 | glitchtip-db (profile `errors`) | 192 MB | 0.5 | about 60 MiB idle |
 | **Total with error tracking** | **1984 MB** | | **about 550–600 MiB** |
+| umami (profile `visits`) | 512 MB | 0.5 | about 150–180 MiB (measured locally on 2026-12-24, right after its first start, a handful of page views) |
+| umami-db (profile `visits`) | 192 MB | 0.5 | about 26–42 MiB |
+| umami-cleanup (profile `visits`) | 32 MB | 0.25 | about 1 MiB between runs |
+| **Total with error tracking and visits** | **2720 MB** | | **about 730–820 MiB** |
 
-Dokploy's Traefik and the operating system come on top, which leaves well over 1.5 GB free. Disk: Prometheus keeps
+Dokploy's Traefik and the operating system come on top. With error tracking that leaves well over 1.5 GB free. With
+visit statistics as well, the limits together leave about 1 GB of the 3.7 GiB for them, if every service were at its
+limit at once; look at *Host and containers* a day after switching visits on. Disk: Prometheus keeps
 at most 12 GB (`PROMETHEUS_RETENTION_SIZE`); the images take about 2.8 GB (Grafana's alone is about 2 GB).
 
 **App server** (agent):
@@ -505,6 +514,64 @@ To switch it off: empty `POII_ERROR_TRACKING_DSN` in POII and deploy POII. To re
 GlitchTip keeps events for 30 days (`GLITCHTIP_RETENTION_DAYS`). Its database is not backed up: losing it loses
 only error history.
 
+## Visit statistics
+
+Umami (MIT licence) runs on the monitoring server when `visits` is in `COMPOSE_PROFILES`. It answers how many people
+visit, from where, on what device, and which pages they read. One installation serves every shop and app; each is a
+**website** in Umami with its own id, and Umami's **teams** decide who sees which website.
+
+What it stores for each page view: the time, the page's path and title, the site the visitor came from, campaign
+labels in the address, browser, system, device type, screen size, language, and the country, region and city worked
+out from the visitor's address. It sets no cookie. Its database has no column for the visitor's address: it turns
+address, browser and a changing value into a number, and here that number changes every day (`UMAMI_SALT_ROTATION`),
+so nobody is followed from one day to the next. The price of that: a "month" of visitors counts a person once for
+each day they came. Records older than `UMAMI_RETENTION_MONTHS` (25) are deleted daily. These are still records about
+visits, so **each site's privacy page has to name them before the site switches this on**.
+
+What it is not for: money, orders, stock or profit (Medusa and ERPNext have the true figures), and errors (GlitchTip).
+Leave **Replays** and **Heatmaps** off in every website's settings: they record what a visitor does on the page.
+
+### Switching it on (the owner's steps)
+
+1. **DNS** (Cloudflare, DNS only, like `ops`): an `A` record `visits` pointing at the monitoring server's address.
+2. **Environment** of the monitoring service in Dokploy. Add `visits` to the one `COMPOSE_PROFILES` line, and:
+   ```
+   COMPOSE_PROFILES=errors,visits
+   VISITS_HOST=visits.cetechbpa.com
+   UMAMI_APP_SECRET=<openssl rand -hex 32>
+   UMAMI_DB_PASSWORD=<openssl rand -hex 32>
+   UMAMI_ADMIN_PASSWORD=<openssl rand -hex 32>
+   ```
+   Leave `errors` out if GlitchTip is not in use. Save, then **Deploy**. The first start makes Umami's tables and takes
+   about a minute.
+3. **Sign in** at `https://visits.cetechbpa.com/` as `admin` with `UMAMI_ADMIN_PASSWORD`. Umami's well-known first
+   password never works here: the start script replaces it before the server listens, and Umami does not start if it
+   can't. Then, in your profile, change the password and switch on two-step sign-in.
+4. **Websites.** **Add website** for each site, staging and production apart (for example `CETECH shop staging`). Its
+   settings show the **website id** that the site needs. An id is not a secret.
+5. **Teams**, to let others in: a team for each business, its websites moved into it, and its people as *View only*.
+6. Add `https://visits.cetechbpa.com/api/heartbeat` to `PROBE_URLS` and deploy, so an outage emails.
+
+To switch it off: empty the setting in the site first (each site works without Umami), then remove `visits` from
+`COMPOSE_PROFILES` and deploy; its data stays in the `umami-db` volume until the volume is deleted.
+
+### Connecting a site
+
+- The browser talks to its own site only, and the site's server passes two addresses on:
+  `GET /script.js` and `POST /api/send`, both on `https://${VISITS_HOST}`. No outside address goes into the site's
+  security policy, and Umami being down never breaks a page.
+- **The visitor's address must come along, or all visitors behind that server count as one.** Traefik here replaces
+  `X-Forwarded-For` and `X-Real-Ip` with the address of the server that calls. Send the address in `X-Visitor-Ip`. A
+  site behind Cloudflare that passes `CF-Connecting-IP` through unchanged works too. Pass `User-Agent` as well.
+- Anyone can post made-up page views to `/api/send`, as with every such tool, so never use these figures to pay or
+  bill anybody.
+
+### Backups
+
+Umami's database is not backed up. Losing it loses the visit history and the list of websites, whose ids the sites
+hold. To take a copy, in the server's terminal:
+`docker exec $(docker ps -q --filter name=umami-db) pg_dump -U umami -Fc umami > umami.dump`.
+
 ## Keeping it up to date
 
 - **POII's rules.** `monitoring/prometheus/rules/poii-alerts.yml` and `poii-targets.yml` are copies of POII's
@@ -519,6 +586,8 @@ only error history.
 - **Images.** Each image is pinned as `name:version@sha256:<digest>` (in the Dockerfiles and in the two
   `compose.yaml` files). To update one, change both the version and the digest;
   `docker buildx imagetools inspect <name>:<version>` prints the digest. Check the dashboards after a Grafana update.
+- **Umami.** A new version can change its tables. Before updating, take a copy ("Visit statistics", Backups); after,
+  look at the log of `umami-cleanup`, which fails and says so if a table it cleans was renamed.
 - **Settings.** Change them in the service's Environment tab and deploy. `GRAFANA_ADMIN_PASSWORD` counts only at
   Grafana's first start; change the password in Grafana afterwards. Never change `GRAFANA_SECRET_KEY`.
 - **Data.** Nothing here is backed up: rules and dashboards come from this repository, and losing the monitoring
@@ -531,7 +600,8 @@ starts no service and calls no server:
 
 - `docker compose config` for both parts (the agent with all profiles and with none);
 - builds every image and runs each start script in check mode: `promtool check config` (with the rules),
-  `promtool check config --agent`, `amtool check-config`, `nginx -t` for the gateway and the relay;
+  `promtool check config --agent`, `amtool check-config`, `nginx -t` for the gateway and the relay, and the settings
+  of Umami and its clean-up;
 - `promtool check rules` for every file in `monitoring/prometheus/rules/`, `promtool test rules` for `general.yml`
   (`monitoring/prometheus/tests/`), and with a POII checkout POII's own tests for `poii-alerts.yml` and
   `poii-targets.yml` against the copies (taken from the POII commit each copy names), with a note when a copy differs
@@ -544,6 +614,12 @@ refused; the write path answers 401 without or with a wrong password, 403 to any
 agent's data; every dashboard query is valid; the agent's data arrives with the right `server`, `env` and
 `environment` labels through the relays; alerts fire (restart loop, out-of-memory kill, failing probe, missing
 backup); alert email arrives as plain text; the heartbeat pings about every two minutes.
+
+Checked once by hand on 2026-12-24, the `visits` profile alone, behind a local Traefik with a self-signed
+certificate: Umami's well-known password is refused and `UMAMI_ADMIN_PASSWORD` works; a password changed later
+survives a restart; the website list is refused without signing in; the 11th quick sign-in try in a minute is refused; two
+addresses sent only in `X-Forwarded-For` count as one visitor, and as two in `CF-Connecting-IP` or `X-Visitor-Ip`;
+the clean-up deletes page views and sessions of 26 months ago and keeps today's.
 
 Not checked locally: Dokploy itself (domain labels, `.env` placement, `COMPOSE_PROFILES` from its Environment),
 Let's Encrypt and Cloudflare, `rslave` mounts and the kernel-log capability on Ubuntu, the real SMTP account and
@@ -566,6 +642,8 @@ monitoring/
   grafana/       Dockerfile, provisioning/datasources/datasources.yml, provisioning/dashboards/dashboards.yml,
                  dashboards/poii-overview.json, host-and-containers.json, probes-and-certificates.json
   write-gateway/ Dockerfile, start.sh, nginx.conf.tmpl
+  umami/         Dockerfile, start.sh, first-password.mjs
+  umami-cleanup/ Dockerfile, cleanup.sh, cleanup.sql
 agent/
   compose.yaml, .env.example
   prometheus/    Dockerfile, entrypoint.sh, prometheus.yml.tmpl, scrape.d/poii.yml,

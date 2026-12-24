@@ -3,7 +3,8 @@
 # and nothing else; works in Git Bash on Windows):
 #   - both Compose files, with test settings, with and without the optional profiles;
 #   - builds every image, then runs each start script in its check mode: promtool check config (monitoring
-#     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay);
+#     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay), and
+#     the settings checks of Umami and its clean-up;
 #   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
 #     rules for rules/general.yml and rules/app-alarms.yml;
 #   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
@@ -26,7 +27,7 @@ aenv=$(host_path "$work/agent.env")
 benv=$(host_path "$work/agent-base.env")
 project=msvalidate
 cleanup() {
-  docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml down --rmi local >/dev/null 2>&1 || true
+  docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits down --rmi local >/dev/null 2>&1 || true
   docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml down --rmi local >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -55,6 +56,12 @@ HEARTBEAT_URL=https://heartbeat.example.test/ping
 ERRORS_HOST=errors.example.test
 GLITCHTIP_SECRET_KEY=$secret
 GLITCHTIP_DB_PASSWORD=$secret
+VISITS_HOST=visits.example.test
+UMAMI_APP_SECRET=$secret
+APP_SECRET=$secret
+UMAMI_DB_PASSWORD=$secret
+UMAMI_ADMIN_PASSWORD=$secret
+UMAMI_RETENTION_MONTHS=25
 EOF
 cat > "$work/agent.env" <<EOF
 AGENT_SERVER_NAME=validate
@@ -74,11 +81,12 @@ grep -v -E '^(COMPOSE_PROFILES|POII_)' "$work/agent.env" > "$work/agent-base.env
 step "docker compose config"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml config -q && echo "monitoring: ok" || fail "monitoring/compose.yaml"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors config -q && echo "monitoring, errors profile: ok" || fail "monitoring/compose.yaml (errors profile)"
+docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors --profile visits config -q && echo "monitoring, errors and visits profiles: ok" || fail "monitoring/compose.yaml (errors and visits profiles)"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml config -q && echo "agent, all profiles: ok" || fail "agent/compose.yaml (all profiles)"
 docker compose -p "$project-a" --env-file "$benv" -f agent/compose.yaml config -q && echo "agent, no profiles: ok" || fail "agent/compose.yaml (no profiles)"
 
 step "build the images"
-docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml build --quiet || fail "monitoring images"
+docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits build --quiet || fail "monitoring images"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml build --quiet || fail "agent images"
 
 step "start scripts in check mode"
@@ -91,7 +99,7 @@ check() { # image env-file [extra docker args...]
     fail "$image check-config"
   fi
 }
-for service in prometheus alertmanager write-gateway; do
+for service in prometheus alertmanager write-gateway umami umami-cleanup; do
   check "$project-m-$service" "$menv"
 done
 check "$project-a-agent" "$aenv" -e "ENABLED_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db"

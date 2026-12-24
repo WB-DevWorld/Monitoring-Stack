@@ -400,6 +400,18 @@ From `monitoring/prometheus/rules/general.yml` (written here):
 | PostgresDown | critical | postgres_exporter cannot connect, for 5 minutes. |
 | PostgresConnectionsHigh | warning | More than 80% of the database's connections are open, for 10 minutes. |
 
+From `monitoring/prometheus/rules/outages.yml` (written here), for a server that still answers while its containers or
+disks go missing. They use only what the agent already collects:
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| ContainersStopped | critical | 5 or more containers fewer than usual are running (3, when that is more than a fifth), for 5 minutes. Usual: the number in most of the last 6 hours. |
+| DockerRestarted | warning | Docker or the whole server restarted in the last 30 minutes, seen from the web proxy and the agent starting together. |
+| HostDiskMissing | critical | A disk that was mounted in the last 7 days is gone, for 5 minutes. |
+
+When Docker stops and nothing comes back, the agent is silent too, and `AgentSilent` reports it after about 5 minutes.
+Never run `docker buildx history` on a shared server: it crashed Docker 28.5.0 on staging on 24 December 2026.
+
 From `monitoring/prometheus/rules/app-alarms.yml` (written here), for the pages in `ALARM_URLS`, where an app reports
 its own alarm state (AccessLobby's `/health/alerts`, its ADR 036):
 

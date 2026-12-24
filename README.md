@@ -372,6 +372,7 @@ teams are told the time.
 
 1. Before: note the free space (`df -h /`) and the number of running containers. The first deploy builds one small
    image on that server, so do it with more than 10 GB free and while no other build runs.
+   If Docker has no free network ranges there, use `./agent/compose.fixed-networks.yaml`, as described above.
 2. `AGENT_SERVER_NAME` is new and says what the server is, for example `shared-staging`. Leave `COMPOSE_PROFILES`
    empty: then no app's network is joined. Autodeploy off, no domain, no file mounts.
 3. After: the same number of other teams' containers runs, and *Host and containers* shows the server with the same
@@ -404,7 +405,7 @@ From `monitoring/prometheus/rules/general.yml` (written here):
 |---|---|---|
 | Watchdog | none | Always; goes only to the heartbeat check, never by email. |
 | HostDiskAlmostFull | warning | A disk of a server is more than 80% full, for 5 minutes. |
-| HostDiskHoldBuilds | critical | Less than 10 GB (as `df -h` shows it) is free on the main disk of a server with a disk over 60 GB, for 2 minutes. Builds there that can wait should wait. |
+| HostDiskHoldBuilds | critical | Less than 10 GB (as `df -h` shows it) is free on a disk over 60 GB, for 2 minutes. On the main disk: start no build or deploy. On another disk: pause copies to it. |
 | HostMemoryHigh | warning | More than 85% of a server's memory is in use, for 10 minutes. |
 | HostCpuHigh | warning | More than 80% of a server's CPU (all cores together, averaged over 5 minutes) is busy, for 15 minutes. |
 | HostOutOfMemoryKill | warning | The kernel stopped a process for lack of memory in the last 10 minutes. |

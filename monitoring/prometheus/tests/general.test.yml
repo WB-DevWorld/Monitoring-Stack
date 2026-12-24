@@ -294,6 +294,7 @@ tests:
               description: "More than 80% of the database's allowed connections have been open for 10 minutes. When none are left, new requests fail."
 
   # The 75 GB disk of 23 December: 0.38 GB free asks everyone to hold builds. A small 25 GB disk with 10 GB free does not.
+  # A second disk of 100 GB counts too. The exporter's own /etc/hosts, which has the size of the main disk, does not.
   - interval: 1m
     input_series:
       - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/"}'
@@ -302,6 +303,14 @@ tests:
         values: '75e9x9'
       - series: 'node_filesystem_avail_bytes{server="monitoring", fstype="ext4", mountpoint="/"}'
         values: '10e9x9'
+      - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/etc/hosts"}'
+        values: '14e9x3 0.38e9x5'
+      - series: 'node_filesystem_size_bytes{server="staging", fstype="ext4", mountpoint="/etc/hosts"}'
+        values: '75e9x9'
+      - series: 'node_filesystem_avail_bytes{server="staging", fstype="ext4", mountpoint="/mnt/data"}'
+        values: '90e9x3 5e9x5'
+      - series: 'node_filesystem_size_bytes{server="staging", fstype="ext4", mountpoint="/mnt/data"}'
+        values: '100e9x9'
       - series: 'node_filesystem_size_bytes{server="monitoring", fstype="ext4", mountpoint="/"}'
         values: '25e9x9'
     alert_rule_test:
@@ -313,5 +322,9 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, server: staging, fstype: ext4, mountpoint: / }
             exp_annotations:
-              summary: "staging: only 380MB free. Hold builds and deploys"
-              description: "Less than 10 GB (as df -h shows it) is free on staging. Start no build or deploy there until space is freed."
+              summary: "staging: only 380MB free on the disk at /"
+              description: "Less than 10 GB (as df -h shows it) is free on the disk at / of staging. If it is the main disk (/), start no build or deploy there until space is freed. If it is another disk, pause copies to it."
+          - exp_labels: { severity: critical, server: staging, fstype: ext4, mountpoint: /mnt/data }
+            exp_annotations:
+              summary: "staging: only 5GB free on the disk at /mnt/data"
+              description: "Less than 10 GB (as df -h shows it) is free on the disk at /mnt/data of staging. If it is the main disk (/), start no build or deploy there until space is freed. If it is another disk, pause copies to it."

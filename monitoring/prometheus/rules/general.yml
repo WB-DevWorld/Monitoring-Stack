@@ -40,16 +40,19 @@ groups:
 
       - alert: HostDiskHoldBuilds
         # Servers with a disk over 60 GB. On 24 December 2026 builds used about 8 GB in 90 minutes, so 10 GB leaves time to react.
+        # /etc/... are files of the exporter's own container with the size of the main disk, so they would repeat its alert.
         expr: |
-          node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} < 10 * 1024^3
-          and node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} > 60e9
+          node_filesystem_avail_bytes{mountpoint!~"/etc/.*",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} < 10 * 1024^3
+          and node_filesystem_size_bytes{mountpoint!~"/etc/.*",fstype!~"tmpfs|ramfs|squashfs|overlay|nsfs|fuse.lxcfs"} > 60e9
         for: 2m
         labels:
           severity: critical
         annotations:
-          summary: "{{ $labels.server }}: only {{ $value | humanize }}B free. Hold builds and deploys"
+          summary: "{{ $labels.server }}: only {{ $value | humanize }}B free on the disk at {{ $labels.mountpoint }}"
           description: >-
-            Less than 10 GB (as df -h shows it) is free on {{ $labels.server }}. Start no build or deploy there until space is freed.
+            Less than 10 GB (as df -h shows it) is free on the disk at {{ $labels.mountpoint }} of {{ $labels.server }}.
+            If it is the main disk (/), start no build or deploy there until space is freed. If it is another disk,
+            pause copies to it.
 
       - alert: HostMemoryHigh
         # ADR-0015 §8 of POII: 85%. One alert per server, so there is no second one at a higher figure.

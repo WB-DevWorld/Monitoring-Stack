@@ -1,0 +1,10 @@
+# The same agent as compose.yaml, for a server that has no automatic Docker network ranges left (first: the shared
+# staging server). There, a plain deploy stops with "all predefined address pools have been fully subnetted".
+#
+# Use the compose path ./agent/compose.fixed-networks.yaml in Dokploy; every setting stays the same. The two ranges
+# must be private and unused on that server: `docker network inspect $(docker network ls -q)` lists those in use.
+# Nothing outside the server uses them.
+include:
+  - path:
+      - compose.yaml
+      - networks.fixed.yaml

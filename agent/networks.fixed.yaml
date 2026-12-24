@@ -1,0 +1,10 @@
+# Not a Compose project of its own: compose.fixed-networks.yaml lays it over compose.yaml.
+networks:
+  egress:
+    ipam:
+      config:
+        - subnet: ${AGENT_EGRESS_SUBNET:-10.213.49.0/28}
+  exporters:
+    ipam:
+      config:
+        - subnet: ${AGENT_EXPORTERS_SUBNET:-10.213.50.0/28}

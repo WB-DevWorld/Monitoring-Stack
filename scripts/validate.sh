@@ -84,6 +84,7 @@ docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --p
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors --profile visits config -q && echo "monitoring, errors and visits profiles: ok" || fail "monitoring/compose.yaml (errors and visits profiles)"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml config -q && echo "agent, all profiles: ok" || fail "agent/compose.yaml (all profiles)"
 docker compose -p "$project-a" --env-file "$benv" -f agent/compose.yaml config -q && echo "agent, no profiles: ok" || fail "agent/compose.yaml (no profiles)"
+docker compose -p "$project-a" --env-file "$benv" -f agent/compose.fixed-networks.yaml config -q && echo "agent, fixed networks: ok" || fail "agent/compose.fixed-networks.yaml"
 
 step "build the images"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits build --quiet || fail "monitoring images"

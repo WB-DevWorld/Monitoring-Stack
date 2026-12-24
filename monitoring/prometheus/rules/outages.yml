@@ -1,0 +1,78 @@
+# Alert rules for a server whose containers or disks go missing while the server itself still answers. Reason: on
+# 24 December 2026 Docker crashed on the shared staging server and most apps there stayed stopped, unnoticed by any alert.
+# Unit tests: monitoring/prometheus/tests/outages.test.yml (scripts/validate.sh runs them).
+#
+# They read only what the agent already collects (cAdvisor and node-exporter). Nothing here asks Docker anything.
+groups:
+  - name: outages
+    rules:
+      - alert: ContainersStopped
+        # Compared with the number that ran for most of the last 6 hours (its 90th percentile), so containers that ran
+        # for a few minutes don't raise the usual number. Limits: 5 containers, or 3 when that is more than a fifth.
+        # In 22 days of figures from the shared production server (43 to 54 containers) deploys moved the number by 1;
+        # it fell by 3 or more within 10 minutes once. After about 5 hours the lower number becomes the usual one
+        # and the alert ends by itself.
+        expr: |
+          (
+            quantile_over_time(0.9, (count by (server) (container_start_time_seconds{name!=""}))[6h:1m])
+              - count by (server) (container_start_time_seconds{name!=""})
+          ) >= 5
+          or
+          (
+            (
+              quantile_over_time(0.9, (count by (server) (container_start_time_seconds{name!=""}))[6h:1m])
+                - count by (server) (container_start_time_seconds{name!=""})
+            ) >= 3
+            and
+              count by (server) (container_start_time_seconds{name!=""})
+                < 0.8 * quantile_over_time(0.9, (count by (server) (container_start_time_seconds{name!=""}))[6h:1m])
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: {{ $value | printf \"%.0f\" }} containers that usually run have stopped"
+          description: >-
+            For 5 minutes {{ $value | printf "%.0f" }} fewer containers have been running on {{ $labels.server }} than
+            in most of the last 6 hours. If nobody removed them on purpose, start the existing containers again, databases
+            first. Remove and prune nothing before that: a clean-up deletes stopped containers and their images.
+
+      - alert: DockerRestarted
+        # The web proxy and the agent's own node-exporter belong to different services. Both starting within 2 minutes of
+        # each other means that Docker or the whole server restarted. A deploy of either one changes only its own time.
+        expr: |
+          time() - max by (server) (container_start_time_seconds{name=~"dokploy-traefik.*"}) < 1800
+          and on (server)
+          abs(
+            max by (server) (container_start_time_seconds{name=~"dokploy-traefik.*"})
+              - max by (server) (container_start_time_seconds{name=~".*node-exporter.*"})
+          ) < 120
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.server }}: Docker or the whole server restarted {{ $value | humanizeDuration }} ago"
+          description: >-
+            The web proxy and the monitoring agent on {{ $labels.server }} started at the same time, so Docker or the
+            server itself restarted. Check in Dokploy that every app runs again: containers with the restart policy
+            "unless-stopped" can stay stopped after a Docker crash.
+
+      - alert: HostDiskMissing
+        # A disk seen in the last 7 days that is no longer mounted, while node-exporter on that server still answers.
+        # /etc/... are files of the exporter's own container, not disks.
+        expr: |
+          group by (server, mountpoint) (
+            max_over_time(node_filesystem_size_bytes{fstype=~"ext4|xfs|btrfs", mountpoint!~"/etc/.*"}[7d])
+          )
+          unless
+          group by (server, mountpoint) (node_filesystem_size_bytes{fstype=~"ext4|xfs|btrfs", mountpoint!~"/etc/.*"})
+          and on (server) up{job="node"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.server }}: the disk at {{ $labels.mountpoint }} is gone"
+          description: >-
+            The disk mounted at {{ $labels.mountpoint }} on {{ $labels.server }} was there in the last 7 days and has not
+            been readable for 5 minutes. Apps may now fail or write to the main disk instead. Check the disk at the hosting
+            company and mount it again before restarting anything that uses it. After removing a disk on purpose,
+            silence this alert for 7 days.

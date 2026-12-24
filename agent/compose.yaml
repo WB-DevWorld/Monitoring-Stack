@@ -56,11 +56,13 @@ x-postgres-exporter: &postgres-exporter
   logging: *logging
 
 services:
+  # agent, node-exporter and cadvisor restart "always": after the Docker crash of 24 December 2026 containers with
+  # "unless-stopped" stayed stopped, and the monitoring must come back to report that.
   agent:
     build:
       context: ..
       dockerfile: agent/prometheus/Dockerfile
-    restart: unless-stopped
+    restart: always
     command:
       - --agent
       - --config.file=/tmp/rendered/prometheus.yml
@@ -98,7 +100,7 @@ services:
   node-exporter:
     # prom/node-exporter v1.13.1, multi-arch index digest read on 2026-12-02.
     image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
-    restart: unless-stopped
+    restart: always
     command:
       - --path.rootfs=/host
       - --web.listen-address=:9100
@@ -121,7 +123,7 @@ services:
     # cAdvisor v0.61.1 from Google's GitHub registry (where releases are published since v0.53), multi-arch index
     # digest read on 2026-12-02.
     image: ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916
-    restart: unless-stopped
+    restart: always
     command:
       - --port=8080
       - --docker_only=true

@@ -6,7 +6,7 @@
 #     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay), and
 #     the settings checks of Umami and its clean-up;
 #   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
-#     rules for rules/general.yml and rules/app-alarms.yml;
+#     rules for rules/general.yml, rules/app-alarms.yml and rules/outages.yml;
 #   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
 #     poii-targets.test.yml) against the copies in monitoring/prometheus/rules/, each test file taken from the POII
 #     commit its copy names; and a note when a copy differs from POII's <git ref> (default HEAD);
@@ -114,7 +114,7 @@ for f in monitoring/prometheus/rules/*.yml; do rule_files+=("rules/${f##*/}"); d
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
   check rules "${rule_files[@]}" || fail "promtool check rules"
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
-  test rules tests/general.test.yml tests/app-alarms.test.yml || fail "promtool test rules (general, app-alarms)"
+  test rules tests/general.test.yml tests/app-alarms.test.yml tests/outages.test.yml || fail "promtool test rules (general, app-alarms, outages)"
 # POII's rule files, copied here by scripts/refresh-poii-rules.sh; their tests stay in POII.
 if [ $# -ge 1 ]; then
   poii=$(host_path "$1")

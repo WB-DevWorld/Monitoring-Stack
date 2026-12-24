@@ -1,0 +1,136 @@
+# Unit tests for rules/outages.yml. scripts/validate.sh runs them with promtool from the pinned Prometheus image.
+rule_files:
+  - ../rules/outages.yml
+evaluation_interval: 1m
+
+tests:
+  # staging: 6 of 8 containers stop at minute 60 (as on 24 December 2026) and stay stopped.
+  # production: a deploy replaces 1 of 8 and a second one is away for 3 minutes.
+  # small: 3 of 10 stop. Short-lived: 6 test containers run for 10 minutes on a server with 3.
+  - interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{server="staging", name="a"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="staging", name="b"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="staging", name="c"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="staging", name="d"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="staging", name="e"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="staging", name="f"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="staging", name="g"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="staging", name="h"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="production", name="a"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="production", name="b"}'
+        values: '1x59 stale _x2 3780x57'
+      - series: 'container_start_time_seconds{server="production", name="c"}'
+        values: '1x59 stale 3660x59'
+      - series: 'container_start_time_seconds{server="production", name="d"}'
+        values: '1x59 stale 3660x59'
+      - series: 'container_start_time_seconds{server="small", name="a"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="small", name="b"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="small", name="c"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="small", name="d"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="small", name="e"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="small", name="f"}'
+        values: '1x59 stale'
+      - series: 'container_start_time_seconds{server="ci", name="a"}'
+        values: '1x120'
+      - series: 'container_start_time_seconds{server="ci", name="t1"}'
+        values: '_x90 1x9 stale'
+      - series: 'container_start_time_seconds{server="ci", name="t2"}'
+        values: '_x90 1x9 stale'
+      - series: 'container_start_time_seconds{server="ci", name="t3"}'
+        values: '_x90 1x9 stale'
+      - series: 'container_start_time_seconds{server="ci", name="t4"}'
+        values: '_x90 1x9 stale'
+      - series: 'container_start_time_seconds{server="ci", name="t5"}'
+        values: '_x90 1x9 stale'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: ContainersStopped
+        exp_alerts: []
+      - eval_time: 63m
+        alertname: ContainersStopped
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: ContainersStopped
+        exp_alerts: &stopped
+          - exp_labels: { severity: critical, server: staging }
+            exp_annotations:
+              summary: "staging: 6 containers that usually run have stopped"
+              description: "For 5 minutes 6 fewer containers have been running on staging than in most of the last 6 hours. If nobody removed them on purpose, start the existing containers again, databases first. Remove and prune nothing before that: a clean-up deletes stopped containers and their images."
+          - exp_labels: { severity: critical, server: small }
+            exp_annotations:
+              summary: "small: 3 containers that usually run have stopped"
+              description: "For 5 minutes 3 fewer containers have been running on small than in most of the last 6 hours. If nobody removed them on purpose, start the existing containers again, databases first. Remove and prune nothing before that: a clean-up deletes stopped containers and their images."
+      - eval_time: 115m
+        alertname: ContainersStopped
+        exp_alerts: *stopped
+
+  # crash: proxy and agent both start at minute 30. deploy: only the agent is deployed again. new: first install of
+  # the agent, long after the proxy started.
+  - interval: 1m
+    input_series:
+      - series: 'container_start_time_seconds{server="crash", name="dokploy-traefik"}'
+        values: '1x29 1800x90'
+      - series: 'container_start_time_seconds{server="crash", name="x-node-exporter-1"}'
+        values: '1x29 1805x90'
+      - series: 'container_start_time_seconds{server="deploy", name="dokploy-traefik"}'
+        values: '-90000x120'
+      - series: 'container_start_time_seconds{server="deploy", name="x-node-exporter-1"}'
+        values: '1x29 1805x90'
+      - series: 'container_start_time_seconds{server="proxy", name="dokploy-traefik"}'
+        values: '-90000x29 1800x90'
+      - series: 'container_start_time_seconds{server="proxy", name="x-node-exporter-1"}'
+        values: '-90000x120'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: DockerRestarted
+        exp_alerts:
+          - exp_labels: { severity: warning, server: crash }
+            exp_annotations:
+              summary: "crash: Docker or the whole server restarted 5m 0s ago"
+              description: "The web proxy and the monitoring agent on crash started at the same time, so Docker or the server itself restarted. Check in Dokploy that every app runs again: containers with the restart policy \"unless-stopped\" can stay stopped after a Docker crash."
+      - eval_time: 65m
+        alertname: DockerRestarted
+        exp_alerts: []
+
+  # staging loses its second disk; silent has no figures at all (AgentSilent covers that); the exporter's own files
+  # under /etc don't count.
+  - interval: 1m
+    input_series:
+      - series: 'up{server="staging", job="node"}'
+        values: '1x60'
+      - series: 'node_filesystem_size_bytes{server="staging", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '75e9x60'
+      - series: 'node_filesystem_size_bytes{server="staging", device="/dev/sdb", fstype="ext4", mountpoint="/mnt/data"}'
+        values: '100e9x29 stale'
+      - series: 'node_filesystem_size_bytes{server="staging", device="/dev/sda1", fstype="ext4", mountpoint="/etc/hosts"}'
+        values: '75e9x29 stale'
+      - series: 'up{server="silent", job="node"}'
+        values: '1x29 stale'
+      - series: 'node_filesystem_size_bytes{server="silent", device="/dev/sda1", fstype="ext4", mountpoint="/"}'
+        values: '75e9x29 stale'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: HostDiskMissing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: HostDiskMissing
+        exp_alerts:
+          - exp_labels: { severity: critical, server: staging, mountpoint: /mnt/data }
+            exp_annotations:
+              summary: "staging: the disk at /mnt/data is gone"
+              description: "The disk mounted at /mnt/data on staging was there in the last 7 days and has not been readable for 5 minutes. Apps may now fail or write to the main disk instead. Check the disk at the hosting company and mount it again before restarting anything that uses it. After removing a disk on purpose, silence this alert for 7 days."

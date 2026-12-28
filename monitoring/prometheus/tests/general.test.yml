@@ -175,12 +175,14 @@ tests:
               summary: "app-1: the container poii-staging-abc123-api-1 keeps restarting"
               description: "The container poii-staging-abc123-api-1 on app-1 was seen restarting 3 times in 15 minutes, so it is crashing and Docker keeps starting it again. Its log in Dokploy (the service's Logs tab) shows why."
 
-  # node_exporter on the app server stops answering; POII's API is left to PoiiApiDown.
+  # node_exporter on the app server stops answering; POII's API is left to PoiiApiDown, Matlao's to MatlaoApiDown.
   - interval: 1m
     input_series:
       - series: 'up{server="app-1", instance="app-1", job="node"}'
         values: '1 1 0 0 0 0 0 0 0'
       - series: 'up{server="app-1", instance="poii-api-internal:3001", job="poii-api", environment="staging"}'
+        values: '0x8'
+      - series: 'up{server="matlao-app", instance="api:3001", job="matlao-api", environment="production"}'
         values: '0x8'
       - series: 'up{server="app-1", instance="app-1", job="agent"}'
         values: '1x8'

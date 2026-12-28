@@ -1,0 +1,2 @@
+# Settings the agent needs when the Compose profile matlao-production is on (one name per line).
+MATLAO_PRODUCTION_METRICS_TOKEN

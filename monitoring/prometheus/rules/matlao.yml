@@ -1,0 +1,63 @@
+# Alert rules for Matlao's own figures (WB-DevWorld/ContentDomains, GET /api/metrics; agent/prometheus/scrape.d/matlao.yml).
+# Matlao has one server for web and API, one for the database and one for its worker, and no spare copy of any: a server
+# that stops is an outage. AgentSilent reports a whole server, PostgresDown and PostgresConnectionsHigh (general.yml) the
+# database, and PROBE_URLS the public address. Nothing here fires before Matlao is switched on.
+# Its backups are watched by Matlao itself and by backups.yml.
+# Unit tests: monitoring/prometheus/tests/matlao.test.yml (scripts/validate.sh runs them).
+#
+# The API's processes share one address and count apart (label `pid`), so every expression adds up over them.
+groups:
+  - name: matlao
+    rules:
+      - alert: MatlaoApiDown
+        # Sooner and louder than TargetDown (5 minutes, warning): there is no second API.
+        expr: max by (environment) (up{job="matlao-api"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Matlao {{ $labels.environment }}: the API does not answer"
+          description: >-
+            For 2 minutes the monitoring agent has not been able to read Matlao's API on its own server, so Matlao is probably
+            down for everyone. Look at the API's log there; a release that failed is the likeliest cause.
+
+      - alert: MatlaoDatabaseUnreachable
+        # The API asks the database at every scrape, by the same way as its members' requests.
+        expr: min by (environment) (matlao_database_up{job="matlao-api"}) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Matlao {{ $labels.environment }}: the API cannot reach the database"
+          description: >-
+            For 2 minutes the API has not been able to read the database, which runs on another server. With PostgresDown or
+            AgentSilent for the database server the fault is there; without them look at the private network between the two.
+
+      - alert: MatlaoHighErrorRate
+        # At least 100 requests in the 10 minutes, so that one failure at night does not alert.
+        expr: |
+          sum by (environment) (rate(matlao_http_requests_total{job="matlao-api", status="5xx"}[10m]))
+            / sum by (environment) (rate(matlao_http_requests_total{job="matlao-api"}[10m]))
+          > 0.02
+          and
+          sum by (environment) (rate(matlao_http_requests_total{job="matlao-api"}[10m])) * 600 >= 100
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Matlao {{ $labels.environment }}: {{ $value | humanizePercentage }} of requests are failing"
+          description: >-
+            More than 2% of the API's answers have been server errors (5xx) for 5 minutes. The "Matlao overview" dashboard
+            shows which addresses; the API's log and the error tracking show why.
+
+      - alert: MatlaoJobsWaiting
+        # The API reports the queue; the worker that empties it runs on another server.
+        expr: max by (environment) (matlao_jobs_oldest_ready_seconds{job="matlao-api"}) > 1200
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Matlao {{ $labels.environment }}: background work has waited {{ $value | humanizeDuration }}"
+          description: >-
+            A job that is ready has waited more than 20 minutes, so photos, emails or payment checks are late. The background
+            worker may have stopped or may be stuck: look at its log on the workers server.

@@ -123,8 +123,8 @@ groups:
   - name: scraping
     rules:
       - alert: TargetDown
-        # POII's API has its own, faster alert (PoiiApiDown in poii-alerts.yml).
-        expr: up{job!="poii-api"} == 0
+        # POII's and Matlao's APIs have their own, faster alerts (PoiiApiDown, MatlaoApiDown).
+        expr: up{job!~"poii-api|matlao-api"} == 0
         for: 5m
         labels:
           severity: warning

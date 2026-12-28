@@ -36,7 +36,7 @@ No server address, password or token is in this repository. Every setting is an 
 |---|---|---|
 | `prometheus` | `prom/prometheus:v3.16.0` + config | Receives the agents' data (`--web.enable-remote-write-receiver`), reads blackbox, node-exporter and Alertmanager, keeps 30 days and at most 12 GB, evaluates the rules in `monitoring/prometheus/rules/`. Internal network only. |
 | `alertmanager` | `prom/alertmanager:v0.35.1` + config | Sends plain-text alert email over SMTP; sends the always-firing `Watchdog` alert to `HEARTBEAT_URL` (healthchecks.io). |
-| `grafana` | `grafana/grafana:13.3.2` + provisioning | Dashboards at `https://${GRAFANA_HOST}/`. Data sources and the three dashboards are provisioned from this repository and read-only. No anonymous access, no sign-up, admin password from the environment, no calls home. |
+| `grafana` | `grafana/grafana:13.3.2` + provisioning | Dashboards at `https://${GRAFANA_HOST}/`. Data sources and the four dashboards are provisioned from this repository and read-only. No anonymous access, no sign-up, admin password from the environment, no calls home. |
 | `blackbox` | `prom/blackbox-exporter:v0.29.1` + config | Checks each address in `PROBE_URLS` and Grafana's own `https://${GRAFANA_HOST}/api/health` from outside: answer 200, valid certificate, days until it expires. Also reads the alarm pages in `ALARM_URLS`. |
 | `node-exporter` | `prom/node-exporter:v1.13.1` | CPU, memory and disks of the monitoring server. |
 | `write-gateway` | `nginx:1.30.8-alpine` + config | The only way from the internet to Prometheus: `POST https://${GRAFANA_HOST}/api/v1/write` with basic auth. Anything else gets 401, 403 or 404. |
@@ -58,12 +58,14 @@ No server address, password or token is in this repository. Every setting is an 
 | `poii-production-relay` | same | `poii-production` | The same for production. |
 | `poii-staging-postgres` | `prometheuscommunity/postgres-exporter:v0.21.1` | `poii-staging-db` | Optional: PostgreSQL statistics of staging, through a read-only role. |
 | `poii-production-postgres` | same | `poii-production-db` | The same for production. |
+| `matlao-production-relay` | `nginx:1.30.8-alpine` + config | `matlao-production` | On Matlao production's app server: joins its private network and passes `GET /api/metrics` to `api:3001`. |
+| `matlao-production-postgres` | `prometheuscommunity/postgres-exporter:v0.21.1` | `matlao-production-db` | On its database server: PostgreSQL statistics, through a read-only role. |
 
 The optional services are Compose profiles, switched on with `COMPOSE_PROFILES` in the agent's Environment (for
 example `COMPOSE_PROFILES=poii-staging`). The agent reads the same list and scrapes exactly what runs.
 
 Every series carries a `server` label (`AGENT_SERVER_NAME` on an app server, `monitoring` on the monitoring
-server). POII's series also carry `environment` (POII's alert rules group by it) and `env` with the same value.
+server). POII's and Matlao's series also carry `environment` (POII's alert rules group by it) and `env` with the same value.
 
 ## Memory
 
@@ -112,7 +114,10 @@ at most 12 GB (`PROMETHEUS_RETENTION_SIZE`); the images take about 2.8 GB (Grafa
 | poii-staging-postgres | 24 MB | 0.1 | 7–7.5 MiB |
 | poii-production-postgres | 24 MB | 0.1 | 7–7.5 MiB |
 | **Total, staging only** | **196 MB** | | **about 70–81 MiB** |
-| **Total, all four profiles** | **256 MB** | | **about 90–102 MiB** |
+| **Total, all four POII profiles** | **256 MB** | | **about 90–102 MiB** |
+| matlao-production-relay | 12 MB | 0.1 | 2–3 MiB |
+| matlao-production-postgres | 24 MB | 0.1 | 7–8 MiB |
+| **Total on Matlao's app, database and workers server** | **196, 208 and 184 MB** | | not measured as a whole |
 
 ## Choices and why
 
@@ -199,7 +204,7 @@ address, proxy status **DNS only** (grey cloud). Doing this before step 3 is jus
 Traefik asks Let's Encrypt for the certificate once the name points at the server. If it tried earlier, deploy the
 monitoring service once more. Check: `https://ops.cetechbpa.com/` shows Grafana's login page with a valid
 certificate; sign in with `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`. **Dashboards, Monitoring** has the
-three dashboards; *Probes and certificates* shows Grafana and POII staging answering.
+four dashboards; *Probes and certificates* shows Grafana and POII staging answering.
 
 ### 5. The agent on the Hetzner server
 
@@ -313,6 +318,42 @@ When POII production exists:
 2. POII production's Environment: `POII_METRICS_TOKEN=<that token>`; deploy POII production.
 3. Monitoring Environment: add `https://poii.cetechbpa.com/health/ready` to `PROBE_URLS`.
 4. Deploy the agent and the monitoring service.
+
+## Matlao production, later
+
+Matlao will have a server for web and API, one for its PostgreSQL and one for its worker, for speed and without spare
+copies (WB-DevWorld/ContentDomains, `docs/PRODUCTION-SPLIT.md`). Everything here is prepared and off: nothing is read until
+the steps below, and the rules stay quiet without data. They need the owner's yes.
+
+1. Make a metrics token, `openssl rand -hex 32`, and put it in Matlao production's own settings as
+   `MATLAO_METRICS_TOKEN`; recreate its API.
+2. In Matlao's database, as its administrator, a role that reads statistics and no table (password: `openssl rand -hex 32`).
+   Create it again after restoring into a new database server:
+
+   ```sql
+   CREATE ROLE matlao_monitor WITH LOGIN PASSWORD '<password>' CONNECTION LIMIT 3;
+   GRANT pg_monitor TO matlao_monitor;
+   GRANT CONNECT ON DATABASE matlao TO matlao_monitor;
+   ALTER ROLE matlao_monitor SET default_transaction_read_only = on;
+   ALTER ROLE matlao_monitor SET statement_timeout = '10s';
+   ```
+
+3. On each server an agent as in "Adding another server", with a name of its own:
+
+   | `AGENT_SERVER_NAME` | `COMPOSE_PROFILES` | Also set |
+   |---|---|---|
+   | `matlao-app` | `matlao-production` | `MATLAO_PRODUCTION_NETWORK`, `MATLAO_PRODUCTION_METRICS_TOKEN` |
+   | `matlao-database` | `matlao-production-db` | `MATLAO_PRODUCTION_NETWORK`, `MATLAO_PRODUCTION_POSTGRES_DSN` |
+   | `matlao-workers` | empty | nothing |
+
+   These servers are not in Dokploy: put the settings in `agent/.env` (mode 600) of a checkout there and run
+   `docker compose -f agent/compose.yaml up -d --build` in it.
+4. Monitoring service: deploy it for the rules and the dashboard. Add Matlao's public health address to `PROBE_URLS`
+   only after the move.
+5. Check: *Matlao overview* shows the API and the database answering. Then prove one email: stop Matlao's API for three
+   minutes before it has visitors, and `MatlaoApiDown` arrives.
+
+To switch it off: remove the agents, and silence `AgentSilent` for the three names as described below.
 
 ## Adding another app
 
@@ -452,6 +493,15 @@ its own alarm state (AccessLobby's `/health/alerts`, its ADR 036):
 
 A page that is missing or down raises none of these; `ProbeFailing` covers the app through `PROBE_URLS`.
 
+From `monitoring/prometheus/rules/matlao.yml` (written here), only once Matlao's profiles are on:
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| MatlaoApiDown | critical | The agent cannot read Matlao's API on its own server, for 2 minutes. |
+| MatlaoDatabaseUnreachable | critical | The API cannot read the database, which is on another server, for 2 minutes. |
+| MatlaoHighErrorRate | critical | More than 2% of the API's answers were server errors (5xx), for 5 minutes, from 100 requests in 10 minutes. |
+| MatlaoJobsWaiting | warning | A background job has waited more than 20 minutes, for 5 minutes. |
+
 From `monitoring/prometheus/rules/poii-alerts.yml` (POII's own rules, copied unchanged from POII; see below):
 
 | Alert | Severity | Fires when |
@@ -497,6 +547,9 @@ them here):
 - **POII overview** (choose the environment): API answering, running version, requests, share of 5xx, 95th
   percentile response time, slowest routes, errors by code and route, background jobs, backup age, disk, database
   pool, API memory and CPU, AI spend against the monthly caps.
+- **Matlao overview** (empty until Matlao's profiles are on): API and database answering, running version, requests, share
+  of 5xx, 95th percentile response time, database connections, size, work and memory hits, background jobs, API memory and
+  event loop delay.
 - **Host and containers** (choose the server): CPU, memory, disks, load, network, out-of-memory kills, each
   container's CPU, memory against its limit, starts and network, and the monitoring programs themselves.
 - **Probes and certificates**: each checked address, whether it answers, days until its certificate expires, and
@@ -672,8 +725,8 @@ starts no service and calls no server:
 - builds every image and runs each start script in check mode: `promtool check config` (with the rules),
   `promtool check config --agent`, `amtool check-config`, `nginx -t` for the gateway and the relay, and the settings
   of Umami and its clean-up;
-- `promtool check rules` for every file in `monitoring/prometheus/rules/`, `promtool test rules` for `general.yml`
-  (`monitoring/prometheus/tests/`), and with a POII checkout POII's own tests for `poii-alerts.yml` and
+- `promtool check rules` for every file in `monitoring/prometheus/rules/`, `promtool test rules` for the rules written
+  here (`monitoring/prometheus/tests/`), and with a POII checkout POII's own tests for `poii-alerts.yml` and
   `poii-targets.yml` against the copies (taken from the POII commit each copy names), with a note when a copy differs
   from POII's `<git ref>` (default `HEAD`);
 - that the dashboards are valid JSON.
@@ -691,6 +744,12 @@ survives a restart; the website list is refused without signing in; the 11th qui
 addresses sent only in `X-Forwarded-For` count as one visitor, and as two in `CF-Connecting-IP` or `X-Visitor-Ip`;
 the clean-up deletes page views and sessions of 26 months ago and keeps today's.
 
+For Matlao's part (28 December 2026) Matlao's own Compose files ran on three pretend servers with an empty database. The
+relay read the API on one, postgres_exporter the database on another with the role above (which cannot read a table), and
+every panel of the dashboard was asked with those figures; the server error and job panels had nothing to show. "API to
+database" said Down with the Matlao version of that day: a fault in Matlao's own figure, repaired in ContentDomains pull
+request 364, so switch this on only with a Matlao release that holds it.
+
 Not checked locally: Dokploy itself (domain labels, `.env` placement, `COMPOSE_PROFILES` from its Environment),
 Let's Encrypt and Cloudflare, `rslave` mounts and the kernel-log capability on Ubuntu, the real SMTP account and
 healthchecks.io, and POII's real `/metrics` (POII PR #154).
@@ -706,19 +765,19 @@ scripts/refresh-poii-rules.sh              copies POII's two rule files with a h
 monitoring/
   compose.yaml, .env.example
   prometheus/    Dockerfile, entrypoint.sh, prometheus.yml, rules/general.yml, rules/poii-alerts.yml,
-                 rules/poii-targets.yml, tests/general.test.yml
+                 rules/poii-targets.yml, rules/matlao.yml, tests/*.test.yml
   alertmanager/  Dockerfile, entrypoint.sh, alertmanager.yml.tmpl, templates/email.tmpl
   blackbox/      Dockerfile, blackbox.yml
   backup-watcher/ Dockerfile, watcher.py, test_watcher.py
   grafana/       Dockerfile, provisioning/datasources/datasources.yml, provisioning/dashboards/dashboards.yml,
-                 dashboards/poii-overview.json, host-and-containers.json, probes-and-certificates.json
+                 dashboards/poii-overview.json, matlao-overview.json, host-and-containers.json, probes-and-certificates.json
   write-gateway/ Dockerfile, start.sh, nginx.conf.tmpl
   umami/         Dockerfile, start.sh, first-password.mjs
   umami-cleanup/ Dockerfile, cleanup.sh, cleanup.sql
 agent/
   compose.yaml, .env.example
   compose.fixed-networks.yaml, networks.fixed.yaml   the same agent for a server without free network ranges
-  prometheus/    Dockerfile, entrypoint.sh, prometheus.yml.tmpl, scrape.d/poii.yml,
-                 targets/poii-*.json and poii-*.requires
+  prometheus/    Dockerfile, entrypoint.sh, prometheus.yml.tmpl, scrape.d/poii.yml, scrape.d/matlao.yml,
+                 targets/<profile>.json and <profile>.requires
   relay/         Dockerfile, start.sh, nginx.conf.tmpl
 ```

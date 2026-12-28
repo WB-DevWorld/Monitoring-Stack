@@ -6,7 +6,7 @@
 #     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay), and
 #     the settings checks of Umami, its clean-up and the backup watcher;
 #   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
-#     rules for rules/general.yml, rules/app-alarms.yml, rules/outages.yml and rules/backups.yml;
+#     rules for rules/general.yml, app-alarms.yml, outages.yml, backups.yml and matlao.yml;
 #   - the backup watcher's own tests, against a stand-in for Backblaze;
 #   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
 #     poii-targets.test.yml) against the copies in monitoring/prometheus/rules/, each test file taken from the POII
@@ -75,15 +75,18 @@ AGENT_SERVER_NAME=validate
 REMOTE_WRITE_URL=https://ops.example.test/api/v1/write
 REMOTE_WRITE_USERNAME=agent
 REMOTE_WRITE_PASSWORD=$secret
-COMPOSE_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db
+COMPOSE_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db,matlao-production,matlao-production-db
 POII_STAGING_NETWORK=validate-staging_backend
 POII_PRODUCTION_NETWORK=validate-production_backend
 POII_STAGING_METRICS_TOKEN=$secret
 POII_PRODUCTION_METRICS_TOKEN=$secret
 POII_STAGING_POSTGRES_DSN=postgresql://poii_monitor:$secret@poii-db-internal:5432/poii?sslmode=disable
 POII_PRODUCTION_POSTGRES_DSN=postgresql://poii_monitor:$secret@poii-db-internal:5432/poii?sslmode=disable
+MATLAO_PRODUCTION_NETWORK=validate-matlao_internal
+MATLAO_PRODUCTION_METRICS_TOKEN=$secret
+MATLAO_PRODUCTION_POSTGRES_DSN=postgresql://matlao_monitor:$secret@postgres:5432/matlao?sslmode=require
 EOF
-grep -v -E '^(COMPOSE_PROFILES|POII_)' "$work/agent.env" > "$work/agent-base.env"
+grep -v -E '^(COMPOSE_PROFILES|POII_|MATLAO_)' "$work/agent.env" > "$work/agent-base.env"
 
 step "docker compose config"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml config -q && echo "monitoring: ok" || fail "monitoring/compose.yaml"
@@ -111,9 +114,10 @@ for service in prometheus alertmanager write-gateway umami umami-cleanup backup-
   check "$project-m-$service" "$menv"
 done
 check "$project-m-prometheus" "$menv" -e "ENABLED_PROFILES=errors,visits,backups"
-check "$project-a-agent" "$aenv" -e "ENABLED_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db"
+check "$project-a-agent" "$aenv" -e "ENABLED_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db,matlao-production,matlao-production-db"
 check "$project-a-agent" "$benv"
 check "$project-a-poii-staging-relay" "$aenv" -e RELAY_UPSTREAM=poii-api-internal:3001 -e RELAY_PATH=/metrics
+check "$project-a-matlao-production-relay" "$aenv" -e RELAY_UPSTREAM=api:3001 -e RELAY_PATH=/api/metrics
 
 step "backup watcher"
 docker run --rm --read-only --entrypoint python -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/opt/backup-watcher \
@@ -127,7 +131,7 @@ for f in monitoring/prometheus/rules/*.yml; do rule_files+=("rules/${f##*/}"); d
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
   check rules "${rule_files[@]}" || fail "promtool check rules"
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
-  test rules tests/general.test.yml tests/app-alarms.test.yml tests/outages.test.yml tests/backups.test.yml || fail "promtool test rules (general, app-alarms, outages, backups)"
+  test rules tests/general.test.yml tests/app-alarms.test.yml tests/outages.test.yml tests/backups.test.yml tests/matlao.test.yml || fail "promtool test rules (general, app-alarms, outages, backups, matlao)"
 # POII's rule files, copied here by scripts/refresh-poii-rules.sh; their tests stay in POII.
 if [ $# -ge 1 ]; then
   poii=$(host_path "$1")

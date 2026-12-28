@@ -1,0 +1,28 @@
+# Matlao (WB-DevWorld/ContentDomains): the API's /api/metrics and, with its own profile, its PostgreSQL. They run on
+# different servers, each with an agent of its own; the label `server` tells them apart.
+#
+# The API runs several processes that share one address, so a scrape reaches one of them, named by the label `pid`.
+# Always add up over `pid` (rules/matlao.yml does). Each process is then read in only some of the scrapes, which
+# rate() allows for with a window of 10 minutes.
+scrape_configs:
+  - job_name: matlao-api-production
+    metrics_path: /api/metrics
+    authorization:
+      type: Bearer
+      credentials_file: /tmp/rendered/tokens/MATLAO_PRODUCTION_METRICS_TOKEN
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/matlao-production.json]
+    relabel_configs:
+      - target_label: job
+        replacement: matlao-api
+      - target_label: instance
+        replacement: api:3001
+
+  - job_name: matlao-postgres-production
+    file_sd_configs:
+      - files: [/tmp/rendered/targets/matlao-production-db.json]
+    relabel_configs:
+      - target_label: job
+        replacement: matlao-postgres
+      - target_label: instance
+        replacement: postgres:5432

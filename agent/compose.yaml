@@ -14,12 +14,14 @@
 #   poii-production    POII production's /metrics       (relay)
 #   poii-staging-db    POII staging's PostgreSQL         (postgres_exporter)
 #   poii-production-db POII production's PostgreSQL      (postgres_exporter)
+#   matlao-production    Matlao production's /api/metrics  (relay), on Matlao's app server
+#   matlao-production-db Matlao production's PostgreSQL   (postgres_exporter), on its database server
 #
 # The agent's configuration is built into its image (agent/prometheus/Dockerfile), never mounted from the checkout:
 # Dokploy deletes and re-clones the checkout on every deploy. Build context is the repository root (..).
 #
-# Memory: with staging switched on the limits add up to 196 MB; with all four profiles on, 256 MB
-# (README.md, "Memory"). Each can be changed in the Environment tab.
+# Memory: with staging switched on the limits add up to 196 MB; with all four POII profiles on, 256 MB;
+# on Matlao's app server 196 MB, on its database server 208 MB, on its workers server 184 MB (README.md, "Memory"). Each can be changed in the Environment tab.
 
 x-logging: &logging
   driver: json-file
@@ -79,6 +81,7 @@ services:
       ENABLED_PROFILES: ${COMPOSE_PROFILES:-}
       POII_STAGING_METRICS_TOKEN: ${POII_STAGING_METRICS_TOKEN:-}
       POII_PRODUCTION_METRICS_TOKEN: ${POII_PRODUCTION_METRICS_TOKEN:-}
+      MATLAO_PRODUCTION_METRICS_TOKEN: ${MATLAO_PRODUCTION_METRICS_TOKEN:-}
     volumes:
       - agent-data:/prometheus
     # egress: sends to the monitoring server; exporters: reads the exporters and relays.
@@ -186,6 +189,24 @@ services:
       DATA_SOURCE_NAME: ${POII_PRODUCTION_POSTGRES_DSN:-}
     networks: [exporters, poii-production]
 
+  # Matlao production has a server for web and API, one for the database and one for its worker, each with this agent.
+  # The app server's agent reads the API, the database server's the database, through the network that Matlao's Compose
+  # project has on that server. The workers server needs no profile: the server and its containers are enough.
+  matlao-production-relay:
+    <<: *relay
+    profiles: [matlao-production]
+    environment:
+      RELAY_UPSTREAM: api:3001
+      RELAY_PATH: /api/metrics
+    networks: [exporters, matlao-production]
+
+  matlao-production-postgres:
+    <<: *postgres-exporter
+    profiles: [matlao-production-db]
+    environment:
+      DATA_SOURCE_NAME: ${MATLAO_PRODUCTION_POSTGRES_DSN:-}
+    networks: [exporters, matlao-production]
+
 networks:
   # The agent's way out (to the monitoring server).
   egress: {}
@@ -200,6 +221,10 @@ networks:
   poii-production:
     external: true
     name: ${POII_PRODUCTION_NETWORK:-poii-production-network-not-set}
+  # Matlao's private network, created by Matlao's own Compose project: <project>_internal.
+  matlao-production:
+    external: true
+    name: ${MATLAO_PRODUCTION_NETWORK:-matlao-production-network-not-set}
 
 volumes:
   agent-data:

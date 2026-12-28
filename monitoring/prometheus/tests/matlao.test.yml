@@ -1,0 +1,98 @@
+# Unit tests for rules/matlao.yml. scripts/validate.sh runs them with promtool from the pinned Prometheus image.
+rule_files:
+  - ../rules/matlao.yml
+evaluation_interval: 30s
+
+tests:
+  # The API stops at minute 5.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="matlao-api", server="matlao-app", environment="production"}'
+        values: '1x9 0x40'
+      # Another app that is down never counts as Matlao, nor does Matlao's database.
+      - series: 'up{job="poii-api", server="hetzner-app", environment="staging"}'
+        values: '0x50'
+      - series: 'up{job="matlao-postgres", server="matlao-database", environment="production"}'
+        values: '0x50'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: MatlaoApiDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: MatlaoApiDown
+        exp_alerts:
+          - exp_labels: { severity: critical, environment: production }
+            exp_annotations:
+              summary: "Matlao production: the API does not answer"
+              description: "For 2 minutes the monitoring agent has not been able to read Matlao's API on its own server, so Matlao is probably down for everyone. Look at the API's log there; a release that failed is the likeliest cause."
+
+  # A break of one minute, as when the database starts again, does not alert; a longer one does.
+  - interval: 30s
+    input_series:
+      - series: 'matlao_database_up{job="matlao-api", server="matlao-app", environment="production"}'
+        values: '1x5 0x1 1x5 0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: MatlaoDatabaseUnreachable
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: MatlaoDatabaseUnreachable
+        exp_alerts:
+          - exp_labels: { severity: critical, environment: production }
+            exp_annotations:
+              summary: "Matlao production: the API cannot reach the database"
+              description: "For 2 minutes the API has not been able to read the database, which runs on another server. With PostgresDown or AgentSilent for the database server the fault is there; without them look at the private network between the two."
+
+  # Two processes on one server, each read at every other scrape ("_" is a scrape that reached the other one): 60 and
+  # 3 more per own scrape. 5% of the answers fail.
+  - interval: 30s
+    input_series:
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="production", method="GET", route="/api/posts", status="2xx", pid="8"}'
+        values: '0 _ 57 _ 114 _ 171 _ 228 _ 285 _ 342 _ 399 _ 456 _ 513 _ 570 _ 627 _ 684 _ 741 _ 798 _ 855 _ 912 _ 969 _ 1026 _ 1083 _ 1140'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="production", method="GET", route="/api/posts", status="5xx", pid="8"}'
+        values: '0 _ 3 _ 6 _ 9 _ 12 _ 15 _ 18 _ 21 _ 24 _ 27 _ 30 _ 33 _ 36 _ 39 _ 42 _ 45 _ 48 _ 51 _ 54 _ 57 _ 60'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="production", method="GET", route="/api/posts", status="2xx", pid="9"}'
+        values: '_ 0 _ 57 _ 114 _ 171 _ 228 _ 285 _ 342 _ 399 _ 456 _ 513 _ 570 _ 627 _ 684 _ 741 _ 798 _ 855 _ 912 _ 969 _ 1026 _ 1083'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="production", method="GET", route="/api/posts", status="5xx", pid="9"}'
+        values: '_ 0 _ 3 _ 6 _ 9 _ 12 _ 15 _ 18 _ 21 _ 24 _ 27 _ 30 _ 33 _ 36 _ 39 _ 42 _ 45 _ 48 _ 51 _ 54 _ 57'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MatlaoHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, environment: production }
+            exp_annotations:
+              summary: "Matlao production: 5% of requests are failing"
+              description: "More than 2% of the API's answers have been server errors (5xx) for 5 minutes. The \"Matlao overview\" dashboard shows which addresses; the API's log and the error tracking show why."
+
+  # A quiet night (20 requests in 10 minutes, half of them failing) and a busy hour with 1% failing: no alert.
+  - interval: 30s
+    input_series:
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="quiet", status="2xx", pid="8"}'
+        values: '0+0.5x40'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="quiet", status="5xx", pid="8"}'
+        values: '0+0.5x40'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="busy", status="2xx", pid="8"}'
+        values: '0+99x40'
+      - series: 'matlao_http_requests_total{job="matlao-api", server="matlao-app", environment="busy", status="5xx", pid="8"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MatlaoHighErrorRate
+        exp_alerts: []
+
+  # One alert, once the oldest job has waited over 20 minutes for 5 more.
+  - interval: 30s
+    input_series:
+      - series: 'matlao_jobs_oldest_ready_seconds{job="matlao-api", server="matlao-app", environment="production"}'
+        values: '0+30x80'
+    alert_rule_test:
+      - eval_time: 24m
+        alertname: MatlaoJobsWaiting
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: MatlaoJobsWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, environment: production }
+            exp_annotations:
+              summary: "Matlao production: background work has waited 30m 0s"
+              description: "A job that is ready has waited more than 20 minutes, so photos, emails or payment checks are late. The background worker may have stopped or may be stuck: look at its log on the workers server."

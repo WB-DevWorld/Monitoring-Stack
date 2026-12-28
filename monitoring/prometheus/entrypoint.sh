@@ -29,6 +29,13 @@ write_targets() {
 write_targets PROBE_URLS /tmp/rendered/probes.json "https://${GRAFANA_HOST}/api/health ${PROBE_URLS:-}"
 write_targets ALARM_URLS /tmp/rendered/alarms.json "${ALARM_URLS:-}"
 
+# The backup watcher runs only with the Compose profile "backups"; without it there is nothing to read.
+if has_profile backups; then
+  echo '[{"targets":["backup-watcher:9100"]}]' > /tmp/rendered/backups.json
+else
+  echo '[]' > /tmp/rendered/backups.json
+fi
+
 # `check-config` (used by scripts/validate.sh): check the configuration and rules instead of starting.
 if [ "${1:-}" = "check-config" ]; then
   exec /bin/promtool check config /etc/prometheus/prometheus.yml

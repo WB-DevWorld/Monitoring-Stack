@@ -1,0 +1,46 @@
+# Alerts about missing backups, from the ages and sizes that backup-watcher reads at Backblaze (profile "backups").
+# They can't tell whether a copy opens, or whether a fresh upload holds an old dump: only a restore test can.
+# A watcher that is stopped or has never reached Backblaze raises TargetDown (general.yml).
+# Unit tests: monitoring/prometheus/tests/backups.test.yml.
+groups:
+  - name: backups
+    rules:
+      - alert: BackupMissing
+        # Only while the watcher's own view is fresh. Otherwise every backup would look late when it is the watcher
+        # that can't reach Backblaze; BackupWatcherBlind reports that.
+        expr: |
+          time() - backup_newest_timestamp_seconds > backup_limit_seconds
+          and on (instance) time() - backup_watcher_last_success_timestamp_seconds <= 3600
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No new backup for {{ $labels.backup }}"
+          description: >-
+            The newest copy at Backblaze is older than allowed, or there is none. Look at the backup job on that
+            project's server.
+
+      - alert: BackupMuchSmaller
+        # A folder without any file is BackupMissing, not this.
+        expr: |
+          backup_newest_size_bytes < 0.5 * max_over_time(backup_newest_size_bytes[2d])
+          and backup_newest_timestamp_seconds > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The newest backup of {{ $labels.backup }} is less than half its usual size"
+          description: >-
+            It is less than half the largest of the last two days, so the dump may have stopped halfway. Restore it
+            into an empty database before you trust it.
+
+      - alert: BackupWatcherBlind
+        expr: time() - backup_watcher_last_success_timestamp_seconds > 3600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Nobody is watching the backups"
+          description: >-
+            The watcher has not been able to read Backblaze for more than an hour. Missing backups go unnoticed until
+            it works again. The log of backup-watcher in Dokploy names the kind of error.

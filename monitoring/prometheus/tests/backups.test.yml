@@ -1,0 +1,87 @@
+# Unit tests for rules/backups.yml. scripts/validate.sh runs them with promtool from the pinned Prometheus image.
+rule_files:
+  - ../rules/backups.yml
+evaluation_interval: 1m
+
+tests:
+  # "late" and "none" get no new file ("none" never had one); "fine" gets one every minute; "small" shrinks to 40% at
+  # minute 101, "steady" to 90%. The watcher works all the time.
+  - interval: 1m
+    input_series:
+      - series: 'backup_newest_timestamp_seconds{backup="late", instance="backup-watcher"}'
+        values: '60x300'
+      - series: 'backup_limit_seconds{backup="late", instance="backup-watcher"}'
+        values: '10800x300'
+      - series: 'backup_newest_timestamp_seconds{backup="none", instance="backup-watcher"}'
+        values: '0x300'
+      - series: 'backup_newest_size_bytes{backup="none", instance="backup-watcher"}'
+        values: '100x100 0x200'
+      - series: 'backup_newest_timestamp_seconds{backup="fine", instance="backup-watcher"}'
+        values: '0+60x300'
+      - series: 'backup_limit_seconds{backup="fine", instance="backup-watcher"}'
+        values: '10800x300'
+      - series: 'backup_newest_size_bytes{backup="small", instance="backup-watcher"}'
+        values: '100x100 40x200'
+      - series: 'backup_newest_timestamp_seconds{backup="small", instance="backup-watcher"}'
+        values: '60+60x300'
+      - series: 'backup_newest_size_bytes{backup="steady", instance="backup-watcher"}'
+        values: '100x100 90x200'
+      - series: 'backup_newest_timestamp_seconds{backup="steady", instance="backup-watcher"}'
+        values: '60+60x300'
+      - series: 'backup_watcher_last_success_timestamp_seconds{instance="backup-watcher"}'
+        values: '0+60x300'
+    alert_rule_test:
+      - eval_time: 181m
+        alertname: BackupMissing
+        exp_alerts: []
+      - eval_time: 188m
+        alertname: BackupMissing
+        exp_alerts:
+          - exp_labels: { severity: critical, backup: late, instance: backup-watcher }
+            exp_annotations:
+              summary: "No new backup for late"
+              description: "The newest copy at Backblaze is older than allowed, or there is none. Look at the backup job on that project's server."
+      - eval_time: 99m
+        alertname: BackupMuchSmaller
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: BackupMuchSmaller
+        exp_alerts:
+          - exp_labels: { severity: warning, backup: small, instance: backup-watcher }
+            exp_annotations:
+              summary: "The newest backup of small is less than half its usual size"
+              description: "It is less than half the largest of the last two days, so the dump may have stopped halfway. Restore it into an empty database before you trust it."
+      - eval_time: 300m
+        alertname: BackupWatcherBlind
+        exp_alerts: []
+
+  # The watcher last reaches Backblaze at minute 100: one alert about the watcher, none about each backup.
+  - interval: 1m
+    input_series:
+      - series: 'backup_newest_timestamp_seconds{backup="unseen", instance="backup-watcher"}'
+        values: '0+60x100 6000x300'
+      - series: 'backup_limit_seconds{backup="unseen", instance="backup-watcher"}'
+        values: '10800x400'
+      - series: 'backup_watcher_last_success_timestamp_seconds{instance="backup-watcher"}'
+        values: '0+60x100 6000x300'
+    alert_rule_test:
+      - eval_time: 170m
+        alertname: BackupWatcherBlind
+        exp_alerts: []
+      - eval_time: 180m
+        alertname: BackupWatcherBlind
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: backup-watcher }
+            exp_annotations:
+              summary: "Nobody is watching the backups"
+              description: "The watcher has not been able to read Backblaze for more than an hour. Missing backups go unnoticed until it works again. The log of backup-watcher in Dokploy names the kind of error."
+      - eval_time: 390m
+        alertname: BackupMissing
+        exp_alerts: []
+
+  # Without the profile there are no figures, and nothing fires.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - { eval_time: 60m, alertname: BackupMissing, exp_alerts: [] }
+      - { eval_time: 60m, alertname: BackupWatcherBlind, exp_alerts: [] }

@@ -14,8 +14,8 @@
 # would empty a mounted folder under a running container. Build context is the repository root (..) because the
 # start scripts share shared/config-lib.sh.
 #
-# Memory: the limits below add up to 1.28 GB, 1.98 GB with the errors profile and 2.72 GB with errors and visits
-# (README.md, "Memory"); each can be changed in the Environment tab.
+# Memory: the limits below add up to 1.28 GB, 1.98 GB with the errors profile and 2.72 GB with errors and visits;
+# the backups profile adds 64 MB (README.md, "Memory"); each can be changed in the Environment tab.
 
 x-logging: &logging
   driver: json-file
@@ -40,6 +40,8 @@ services:
       GRAFANA_HOST: ${GRAFANA_HOST:?set GRAFANA_HOST, see .env.example}
       PROBE_URLS: ${PROBE_URLS:-}
       ALARM_URLS: ${ALARM_URLS:-}
+      # Prometheus reads backup-watcher only while its profile is on.
+      ENABLED_PROFILES: ${COMPOSE_PROFILES:-}
     volumes:
       - prometheus-data:/prometheus
     networks: [backend]
@@ -198,6 +200,26 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+    logging: *logging
+
+  # --- Missing backups (optional, profile backups; README.md "Missing backups") -----------------------------------
+  # Asks Backblaze every 15 minutes for the newest file in each folder of BACKUP_WATCH and gives Prometheus its age and
+  # size. Its key can list names, and can neither read, write nor delete a file.
+  backup-watcher:
+    build:
+      context: ..
+      dockerfile: monitoring/backup-watcher/Dockerfile
+    profiles: [backups]
+    restart: unless-stopped
+    environment:
+      WATCH: ${BACKUP_WATCH:-}
+      B2_KEY_ID: ${BACKUP_WATCHER_KEY_ID:-}
+      B2_APPLICATION_KEY: ${BACKUP_WATCHER_APPLICATION_KEY:-}
+    # backend: Prometheus reads it; egress: it reaches Backblaze.
+    networks: [backend, egress]
+    read_only: true
+    mem_limit: ${BACKUP_WATCHER_MEMORY_LIMIT:-64m}
+    cpus: ${BACKUP_WATCHER_CPUS:-0.25}
     logging: *logging
 
   # --- Error tracking (optional, COMPOSE_PROFILES=errors; README.md "Error tracking") --------------------------

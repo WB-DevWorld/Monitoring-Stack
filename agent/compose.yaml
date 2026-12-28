@@ -21,7 +21,8 @@
 # Dokploy deletes and re-clones the checkout on every deploy. Build context is the repository root (..).
 #
 # Memory: with staging switched on the limits add up to 196 MB; with all four POII profiles on, 256 MB;
-# on Matlao's app server 196 MB, on its database server 208 MB, on its workers server 184 MB (README.md, "Memory"). Each can be changed in the Environment tab.
+# on Matlao's app server 196 MB, on its database server 208 MB, on its workers server 184 MB (README.md, "Memory").
+# Each can be changed in the Environment tab.
 
 x-logging: &logging
   driver: json-file

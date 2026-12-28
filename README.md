@@ -346,7 +346,8 @@ the steps below, and the rules stay quiet without data. They need the owner's ye
    | `matlao-database` | `matlao-production-db` | `MATLAO_PRODUCTION_NETWORK`, `MATLAO_PRODUCTION_POSTGRES_DSN` |
    | `matlao-workers` | empty | nothing |
 
-   These servers are not in Dokploy: put the settings in `agent/.env` (mode 600) of a checkout there and run
+   Whether Dokploy manages these servers is the owner's decision and still open. If it does, the settings go into the
+   agent's Environment there, as in "Adding another server". If not, put them in `agent/.env` (mode 600) of a checkout there and run
    `docker compose -f agent/compose.yaml up -d --build` in it.
 4. Monitoring service: deploy it for the rules and the dashboard. Add Matlao's public health address to `PROBE_URLS`
    only after the move.
@@ -454,7 +455,7 @@ From `monitoring/prometheus/rules/general.yml` (written here):
 | HostOutOfMemoryKill | warning | The kernel stopped a process for lack of memory in the last 10 minutes. |
 | ContainerRestarting | warning | A container was seen restarting at least twice in 15 minutes. |
 | ContainerOutOfMemory | warning | A container reached its memory limit in the last 10 minutes. |
-| TargetDown | warning | Something the agent or Prometheus reads (not POII's API) cannot be read, for 5 minutes. |
+| TargetDown | warning | Something the agent or Prometheus reads (not POII's or Matlao's API) cannot be read, for 5 minutes. |
 | AgentSilent | critical | An agent that sent data in the last 7 days has sent nothing for 5 minutes. |
 | NoAgentData | critical | No agent at all has sent anything for 5 minutes. |
 | ProbeFailing | critical | An address in `PROBE_URLS` (or Grafana's) has not answered 200 with a valid certificate, for 2 minutes. |

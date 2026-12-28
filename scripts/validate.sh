@@ -4,9 +4,10 @@
 #   - both Compose files, with test settings, with and without the optional profiles;
 #   - builds every image, then runs each start script in its check mode: promtool check config (monitoring
 #     Prometheus with its rules, and the agent with --agent), amtool check-config, nginx -t (gateway and relay), and
-#     the settings checks of Umami and its clean-up;
+#     the settings checks of Umami, its clean-up and the backup watcher;
 #   - promtool check rules for every file in monitoring/prometheus/rules/ (what Prometheus loads), and promtool test
-#     rules for rules/general.yml, rules/app-alarms.yml and rules/outages.yml;
+#     rules for rules/general.yml, rules/app-alarms.yml, rules/outages.yml and rules/backups.yml;
+#   - the backup watcher's own tests, against a stand-in for Backblaze;
 #   - with a POII checkout as argument, POII's own rule tests (infra/monitoring/poii-alerts.test.yml and
 #     poii-targets.test.yml) against the copies in monitoring/prometheus/rules/, each test file taken from the POII
 #     commit its copy names; and a note when a copy differs from POII's <git ref> (default HEAD);
@@ -27,7 +28,7 @@ aenv=$(host_path "$work/agent.env")
 benv=$(host_path "$work/agent-base.env")
 project=msvalidate
 cleanup() {
-  docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits down --rmi local >/dev/null 2>&1 || true
+  docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits --profile backups down --rmi local >/dev/null 2>&1 || true
   docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml down --rmi local >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -62,6 +63,12 @@ APP_SECRET=$secret
 UMAMI_DB_PASSWORD=$secret
 UMAMI_ADMIN_PASSWORD=$secret
 UMAMI_RETENTION_MONTHS=25
+BACKUP_WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26
+BACKUP_WATCHER_KEY_ID=example
+BACKUP_WATCHER_APPLICATION_KEY=example
+WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26
+B2_KEY_ID=example
+B2_APPLICATION_KEY=example
 EOF
 cat > "$work/agent.env" <<EOF
 AGENT_SERVER_NAME=validate
@@ -81,13 +88,13 @@ grep -v -E '^(COMPOSE_PROFILES|POII_)' "$work/agent.env" > "$work/agent-base.env
 step "docker compose config"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml config -q && echo "monitoring: ok" || fail "monitoring/compose.yaml"
 docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors config -q && echo "monitoring, errors profile: ok" || fail "monitoring/compose.yaml (errors profile)"
-docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors --profile visits config -q && echo "monitoring, errors and visits profiles: ok" || fail "monitoring/compose.yaml (errors and visits profiles)"
+docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile errors --profile visits --profile backups config -q && echo "monitoring, all profiles: ok" || fail "monitoring/compose.yaml (all profiles)"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml config -q && echo "agent, all profiles: ok" || fail "agent/compose.yaml (all profiles)"
 docker compose -p "$project-a" --env-file "$benv" -f agent/compose.yaml config -q && echo "agent, no profiles: ok" || fail "agent/compose.yaml (no profiles)"
 docker compose -p "$project-a" --env-file "$benv" -f agent/compose.fixed-networks.yaml config -q && echo "agent, fixed networks: ok" || fail "agent/compose.fixed-networks.yaml"
 
 step "build the images"
-docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits build --quiet || fail "monitoring images"
+docker compose -p "$project-m" --env-file "$menv" -f monitoring/compose.yaml --profile visits --profile backups build --quiet || fail "monitoring images"
 docker compose -p "$project-a" --env-file "$aenv" -f agent/compose.yaml build --quiet || fail "agent images"
 
 step "start scripts in check mode"
@@ -100,12 +107,18 @@ check() { # image env-file [extra docker args...]
     fail "$image check-config"
   fi
 }
-for service in prometheus alertmanager write-gateway umami umami-cleanup; do
+for service in prometheus alertmanager write-gateway umami umami-cleanup backup-watcher; do
   check "$project-m-$service" "$menv"
 done
+check "$project-m-prometheus" "$menv" -e "ENABLED_PROFILES=errors,visits,backups"
 check "$project-a-agent" "$aenv" -e "ENABLED_PROFILES=poii-staging,poii-production,poii-staging-db,poii-production-db"
 check "$project-a-agent" "$benv"
 check "$project-a-poii-staging-relay" "$aenv" -e RELAY_UPSTREAM=poii-api-internal:3001 -e RELAY_PATH=/metrics
+
+step "backup watcher"
+docker run --rm --read-only --entrypoint python -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/opt/backup-watcher \
+  -v "$root/monitoring/backup-watcher/test_watcher.py:/test/test_watcher.py:ro" "$project-m-backup-watcher" \
+  /test/test_watcher.py || fail "test_watcher.py"
 
 step "alert rules"
 # Every rule file Prometheus loads (prometheus.yml: /etc/prometheus/rules/*.yml).
@@ -114,7 +127,7 @@ for f in monitoring/prometheus/rules/*.yml; do rule_files+=("rules/${f##*/}"); d
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
   check rules "${rule_files[@]}" || fail "promtool check rules"
 docker run --rm --entrypoint promtool -v "$root/monitoring/prometheus:/p:ro" -w /p "$prometheus_image" \
-  test rules tests/general.test.yml tests/app-alarms.test.yml tests/outages.test.yml || fail "promtool test rules (general, app-alarms, outages)"
+  test rules tests/general.test.yml tests/app-alarms.test.yml tests/outages.test.yml tests/backups.test.yml || fail "promtool test rules (general, app-alarms, outages, backups)"
 # POII's rule files, copied here by scripts/refresh-poii-rules.sh; their tests stay in POII.
 if [ $# -ge 1 ]; then
   poii=$(host_path "$1")

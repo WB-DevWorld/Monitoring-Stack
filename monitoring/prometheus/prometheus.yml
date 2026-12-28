@@ -1,6 +1,7 @@
 # Prometheus on the monitoring server. Built into the image (monitoring/prometheus/Dockerfile); the start script
 # (entrypoint.sh) writes only the lists of public addresses: /tmp/rendered/probes.json from PROBE_URLS and
-# GRAFANA_HOST, and /tmp/rendered/alarms.json from ALARM_URLS.
+# GRAFANA_HOST, and /tmp/rendered/alarms.json from ALARM_URLS; and /tmp/rendered/backups.json, which names the backup
+# watcher only while its profile is on.
 #
 # Labels: every series carries `server`, the machine it describes. This server's own targets get
 # server="monitoring" below; each agent adds its own name (AGENT_SERVER_NAME) to everything it sends.
@@ -124,3 +125,14 @@ scrape_configs:
       - source_labels: [__name__]
         regex: probe_failed_due_to_regex
         action: keep
+
+  # The age and size of the newest backup in each watched folder (backup-watcher, profile "backups").
+  - job_name: backup-watcher
+    scrape_interval: 1m
+    file_sd_configs:
+      - files: [/tmp/rendered/backups.json]
+    relabel_configs:
+      - target_label: server
+        replacement: monitoring
+      - target_label: instance
+        replacement: backup-watcher

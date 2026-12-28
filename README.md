@@ -40,6 +40,7 @@ No server address, password or token is in this repository. Every setting is an 
 | `blackbox` | `prom/blackbox-exporter:v0.29.1` + config | Checks each address in `PROBE_URLS` and Grafana's own `https://${GRAFANA_HOST}/api/health` from outside: answer 200, valid certificate, days until it expires. Also reads the alarm pages in `ALARM_URLS`. |
 | `node-exporter` | `prom/node-exporter:v1.13.1` | CPU, memory and disks of the monitoring server. |
 | `write-gateway` | `nginx:1.30.8-alpine` + config | The only way from the internet to Prometheus: `POST https://${GRAFANA_HOST}/api/v1/write` with basic auth. Anything else gets 401, 403 or 404. |
+| `backup-watcher` | `python:3.13-alpine` + script | Optional (profile `backups`): reads the age and size of the newest backup in each watched Backblaze folder, see "Missing backups". |
 | `glitchtip` | `glitchtip/glitchtip:6.2.6` | Optional (profile `errors`): error tracking at `https://${ERRORS_HOST}/`, see "Error tracking". |
 | `glitchtip-db` | `postgres:18.7-alpine` | Optional (profile `errors`): GlitchTip's own database, on a private network with GlitchTip only. |
 | `umami` | `umamisoftware/umami:3.5.1` + start script | Optional (profile `visits`): visit statistics at `https://${VISITS_HOST}/` for every shop and app, see "Visit statistics". |
@@ -92,6 +93,7 @@ limit" panels of the *Host and containers* dashboard show the real figures.
 | umami-db (profile `visits`) | 192 MB | 0.5 | about 26–42 MiB |
 | umami-cleanup (profile `visits`) | 32 MB | 0.25 | about 1 MiB between runs |
 | **Total with error tracking and visits** | **2720 MB** | | **about 730–820 MiB** |
+| backup-watcher (profile `backups`, on top of any total) | 64 MB | 0.25 | about 15 MiB (measured locally on 2026-12-28) |
 
 Dokploy's Traefik and the operating system come on top. With error tracking that leaves well over 1.5 GB free. With
 visit statistics as well, the limits together leave about 1 GB of the 3.7 GiB for them, if every service were at its
@@ -431,6 +433,14 @@ disks go missing. They use only what the agent already collects:
 When Docker stops and nothing comes back, the agent is silent too, and `AgentSilent` reports it after about 5 minutes.
 Never run `docker buildx history` on a shared server: it crashed Docker 28.5.0 on staging on 24 December 2026.
 
+From `monitoring/prometheus/rules/backups.yml` (written here), only with the profile `backups` ("Missing backups"):
+
+| Alert | Severity | Fires when |
+|---|---|---|
+| BackupMissing | critical | The newest file in a watched folder is older than its limit, or there is none, for 5 minutes. |
+| BackupMuchSmaller | warning | The newest file is less than half the largest of the last two days, for 5 minutes. |
+| BackupWatcherBlind | warning | The watcher has not reached Backblaze for more than an hour, for 15 minutes. `BackupMissing` waits meanwhile. |
+
 From `monitoring/prometheus/rules/app-alarms.yml` (written here), for the pages in `ALARM_URLS`, where an app reports
 its own alarm state (AccessLobby's `/health/alerts`, its ADR 036):
 
@@ -608,6 +618,30 @@ Umami's database is not backed up. Losing it loses the visit history and the lis
 hold. To take a copy, in the server's terminal:
 `docker exec $(docker ps -q --filter name=umami-db) pg_dump -U umami -Fc umami > umami.dump`.
 
+## Missing backups
+
+`backup-watcher` runs on the monitoring server when `backups` is in `COMPOSE_PROFILES`. Every 15 minutes it asks
+Backblaze B2 for the newest file in each folder of `BACKUP_WATCH`. It works from outside the backed-up servers, so it
+also notices a server that is down. If the monitoring server itself stops, the heartbeat covers that (step 7).
+
+It can't see whether a copy opens, or whether a fresh upload holds an old dump. Only a restore test shows that.
+
+To switch it on:
+
+1. Make a Backblaze key that may only list buckets and file names (`listBuckets`, `listFiles`), for all the buckets to
+   watch. Never use a key that can read, write or delete files.
+2. In the monitoring service's Environment, add `backups` to the one `COMPOSE_PROFILES` line, and set
+   `BACKUP_WATCHER_KEY_ID`, `BACKUP_WATCHER_APPLICATION_KEY` and `BACKUP_WATCH` (`.env.example` shows the form). Use one
+   entry for each server's own folder: a folder above several servers hides the one that stopped. Add an entry only once
+   that backup runs, or it emails at once. Bucket and folder names stay in Dokploy, because this repository is public.
+3. **Deploy**. The log of `backup-watcher` says `looked at N backups`. Then prove one email with a test entry for a
+   folder that doesn't exist, and remove the entry again.
+
+Each look costs one listing call for each folder (one more for every further 1,000 files) and two calls to sign in, 96
+times a day. Check that against the Backblaze account's daily limits before adding many folders.
+
+To switch it off: remove `backups` from `COMPOSE_PROFILES` and deploy.
+
 ## Keeping it up to date
 
 - **POII's rules.** `monitoring/prometheus/rules/poii-alerts.yml` and `poii-targets.yml` are copies of POII's
@@ -675,6 +709,7 @@ monitoring/
                  rules/poii-targets.yml, tests/general.test.yml
   alertmanager/  Dockerfile, entrypoint.sh, alertmanager.yml.tmpl, templates/email.tmpl
   blackbox/      Dockerfile, blackbox.yml
+  backup-watcher/ Dockerfile, watcher.py, test_watcher.py
   grafana/       Dockerfile, provisioning/datasources/datasources.yml, provisioning/dashboards/dashboards.yml,
                  dashboards/poii-overview.json, host-and-containers.json, probes-and-certificates.json
   write-gateway/ Dockerfile, start.sh, nginx.conf.tmpl

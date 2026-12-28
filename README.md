@@ -346,9 +346,9 @@ the steps below, and the rules stay quiet without data. They need the owner's ye
    | `matlao-database` | `matlao-production-db` | `MATLAO_PRODUCTION_NETWORK`, `MATLAO_PRODUCTION_POSTGRES_DSN` |
    | `matlao-workers` | empty | nothing |
 
-   Whether Dokploy manages these servers is the owner's decision and still open. If it does, the settings go into the
-   agent's Environment there, as in "Adding another server". If not, put them in `agent/.env` (mode 600) of a checkout there and run
-   `docker compose -f agent/compose.yaml up -d --build` in it.
+   Dokploy manages these servers (the owner, 28 December 2026), so the settings go into the agent's Environment there.
+   `MATLAO_PRODUCTION_NETWORK` is the private network of Matlao's own service on that server: `docker network ls` shows it,
+   its name ends in `_internal`.
 4. Monitoring service: deploy it for the rules and the dashboard. Add Matlao's public health address to `PROBE_URLS`
    only after the move.
 5. Check: *Matlao overview* shows the API and the database answering. Then prove one email: stop Matlao's API for three

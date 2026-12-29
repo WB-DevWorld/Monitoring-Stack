@@ -2,6 +2,7 @@
 
 B2_KEY_ID, B2_APPLICATION_KEY  the "backup-watcher" key: listBuckets and listFiles, nothing else
 WATCH                          name|bucket|folder/|hours, one per line or separated by ";"
+                               name|bucket|folder/|hours|any-size for copies whose size varies by nature
 """
 import base64
 import http.server
@@ -13,6 +14,7 @@ import time
 import urllib.request
 
 API = os.environ.get("B2_API", "https://api.backblazeb2.com")
+CHECKSUMS = (".sha256", ".sha256.bin")  # tiny files beside a copy; they are not the copy
 EVERY = int(os.environ.get("EVERY_SECONDS", "900"))
 
 
@@ -21,15 +23,17 @@ def parse(text):
     for number, line in enumerate((x for x in text.replace(";", "\n").splitlines() if x.strip()), 1):
         parts = [part.strip() for part in line.split("|")]
         try:
-            name, bucket, folder, hours = parts
+            name, bucket, folder, hours = parts[:4]
             hours = float(hours)
         except ValueError:
             raise SystemExit(f"config: entry {number} of WATCH must be name|bucket|folder/|hours")
+        if parts[4:] not in ([], ["any-size"]):
+            raise SystemExit(f"config: entry {number} of WATCH may only add |any-size after the hours")
         if not name or not bucket or not folder.endswith("/") or not 0 < hours < float("inf"):
             raise SystemExit(f"config: entry {number} of WATCH needs a name, a bucket, a folder ending in / and hours above 0")
         if name in (w[0] for w in watches):
             raise SystemExit(f"config: entry {number} of WATCH repeats a name; each name must be different")
-        watches.append((name, bucket, folder, hours))
+        watches.append((name, bucket, folder, hours, not parts[4:]))
     if not watches:
         raise SystemExit("config: WATCH is empty; see .env.example next to compose.yaml")
     return watches
@@ -42,13 +46,13 @@ def call(url, headers, body=None):
 
 
 def newest(login, bucket_id, folder):
-    """Time in seconds and size of the newest file, (0, 0) when there is none. Hidden files don't count."""
+    """Time in seconds and size of the newest file, (0, 0) when there is none. Hidden files and checksums don't count, subfolders do."""
     best, start = (0, 0), None
     while True:
         page = call(login["apiUrl"] + "/b2api/v2/b2_list_file_names", {"Authorization": login["authorizationToken"]},
                     {"bucketId": bucket_id, "prefix": folder, "maxFileCount": 1000, "startFileName": start})
         for f in page["files"]:
-            if f.get("action") == "upload":
+            if f.get("action") == "upload" and not f["fileName"].endswith(CHECKSUMS):
                 best = max(best, (f["uploadTimestamp"] / 1000, f["contentLength"]))
         start = page["nextFileName"]
         if not start:
@@ -63,12 +67,13 @@ def look(watches):
         login["apiUrl"] + "/b2api/v2/b2_list_buckets", {"Authorization": login["authorizationToken"]},
         {"accountId": login["accountId"]})["buckets"]}
     lines = []
-    for name, bucket, folder, hours in watches:
+    for name, bucket, folder, hours, compare_size in watches:
         # A bucket that is gone counts as "no backup", so that it raises the alarm instead of stopping the others.
         when, size = newest(login, buckets[bucket], folder) if bucket in buckets else (0, 0)
         label = '{backup="%s"}' % name.replace("\\", "").replace('"', "")
-        lines += [f"backup_newest_timestamp_seconds{label} {when:.0f}", f"backup_newest_size_bytes{label} {size}",
-                  f"backup_limit_seconds{label} {hours * 3600:.0f}"]
+        lines += [f"backup_newest_timestamp_seconds{label} {when:.0f}", f"backup_limit_seconds{label} {hours * 3600:.0f}"]
+        if compare_size:  # without this figure BackupMuchSmaller has nothing to compare
+            lines.append(f"backup_newest_size_bytes{label} {size}")
     return lines + [f"backup_watcher_last_success_timestamp_seconds {time.time():.0f}"]
 
 

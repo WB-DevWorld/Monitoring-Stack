@@ -633,7 +633,9 @@ To switch it on:
 2. In the monitoring service's Environment, add `backups` to the one `COMPOSE_PROFILES` line, and set
    `BACKUP_WATCHER_KEY_ID`, `BACKUP_WATCHER_APPLICATION_KEY` and `BACKUP_WATCH` (`.env.example` shows the form). Use one
    entry for each server's own folder: a folder above several servers hides the one that stopped. Add an entry only once
-   that backup runs, or it emails at once. Bucket and folder names stay in Dokploy, because this repository is public.
+   that backup runs, or it emails at once. End an entry with `|any-size` when its size varies by nature, such as one full
+   copy a month and only changes in between: then only the age is watched. Subfolders count, checksum files (`.sha256`,
+   `.sha256.bin`) don't. Bucket and folder names stay in Dokploy, because this repository is public.
 3. **Deploy**. The log of `backup-watcher` says `looked at N backups`. Then prove one email with a test entry for a
    folder that doesn't exist, and remove the entry again.
 

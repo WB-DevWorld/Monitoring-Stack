@@ -63,10 +63,10 @@ APP_SECRET=$secret
 UMAMI_DB_PASSWORD=$secret
 UMAMI_ADMIN_PASSWORD=$secret
 UMAMI_RETENTION_MONTHS=25
-BACKUP_WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26
+BACKUP_WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26; Example files|example-bucket|files/|26|any-size
 BACKUP_WATCHER_KEY_ID=example
 BACKUP_WATCHER_APPLICATION_KEY=example
-WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26
+WATCH=Example hourly|example-bucket|hourly/|3; Example daily|example-bucket|daily/|26; Example files|example-bucket|files/|26|any-size
 B2_KEY_ID=example
 B2_APPLICATION_KEY=example
 EOF

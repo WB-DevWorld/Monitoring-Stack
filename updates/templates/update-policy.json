@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "automatic": 1,
+  "wait_days": 4,
+  "files": ["package.json", "**/package.json", "pnpm-lock.yaml"],
+  "required_checks": ["verify"],
+  "verify_workflow": "ci.yml",
+  "window": { "timezone": "Africa/Accra", "days": ["mon", "tue", "wed", "thu"], "from": "01:15", "to": "06:00" },
+  "careful": ["next", "react", "react-dom"],
+  "approval": [],
+  "never": [{ "name": "@types/node", "from": "25.0.0", "why": "the types follow Node 24, which the servers run" }],
+  "security_groups": ["security"],
+  "environments": [{ "name": "staging", "health": "https://staging.example.com/api/health/ready" }],
+  "pauses": [],
+  "tell": []
+}

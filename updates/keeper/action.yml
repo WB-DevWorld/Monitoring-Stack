@@ -1,0 +1,12 @@
+name: Update keeper
+description: Judges Dependabot's pull requests by the group's rules and the project's own policy, merges what may go by itself, and keeps a record.
+inputs:
+  token:
+    description: The workflow's own token (contents, pull-requests, issues and actions write).
+    required: true
+  mode:
+    description: '"report" judges and records but merges nothing. "act" follows the policy.'
+    default: report
+runs:
+  using: node24
+  main: index.mjs

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "stop": false,
+  "why": null,
+  "pauses": [
+    { "from": "2027-01-01T00:00:00Z", "to": "2027-01-06T12:00:00Z", "why": "planned quiet period" }
+  ]
+}

@@ -130,7 +130,8 @@ export async function run({ call, repo, mode, now = new Date(), siteReader = sit
 
   // 1. What became of earlier updates?
   const runs = (await call(`repos/${repo}/actions/workflows/${policy.verify_workflow}/runs?branch=${encodeURIComponent(branch)}&per_page=30`)).workflow_runs;
-  const head = (await call(`repos/${repo}/git/ref/heads/${branch}`)).object.sha;
+  const newest = async () => (await call(`repos/${repo}/git/ref/heads/${branch}`)).object.sha;
+  const head = await newest();
   const tests = mainAnswer(runs, head);
   const places = await siteReader(call, repo, policy);
   const merged = before.merged.map((m) => ({ ...m, arrived: { ...m.arrived } }));
@@ -169,6 +170,8 @@ export async function run({ call, repo, mode, now = new Date(), siteReader = sit
   for (const p of judged) {
     if (p.action !== 'merge') continue;
     if (done) { Object.assign(p, { action: 'wait', why: ['another update goes first'] }); continue; }
+    // Somebody may have merged while this run was judging. Their tests go first.
+    if (await newest() !== head) { Object.assign(p, { action: 'wait', why: ['the main line has just changed'] }); continue; }
     done = true;
     try {
       const answer = await call(`repos/${repo}/pulls/${p.number}/merge`, { method: 'PUT', body: { sha: p.sha, merge_method: policy.merge_method ?? 'squash' } })
@@ -182,10 +185,12 @@ export async function run({ call, repo, mode, now = new Date(), siteReader = sit
       note('merged', { number: p.number, sha: answer.sha, level: p.level, updates: p.updates });
       // A merge with this token starts no tests on the main line, so they are started here.
       await startTests(`after #${p.number}`);
-    } catch (error) { Object.assign(p, { action: 'wait', why: [`GitHub refused the merge: ${error.message}`] }); note('refused', { number: p.number, why: error.message }); }
+    } catch (error) { Object.assign(p, { action: 'wait', why: [`GitHub refused the merge: ${error.message}`] }); note('refused', { number: p.number, why: error.message });
+      // A clear no must not hold up the next one. After an unclear answer nothing else is tried.
+      if (/answered 4\d\d /.test(error.message)) done = false; }
   }
   // An earlier start may have failed, or somebody cancelled it. Without this, nothing would ever merge again.
-  if (!done && !quiet && !tests.busy && !tests.current) await startTests('the newest code was not tested');
+  if (!done && !quiet && !tests.busy && !tests.current && await newest() === head) await startTests('the newest code was not tested');
   const seenBefore = new Map((before.waiting ?? []).map((p) => [p.number, `${p.level}${p.action}${p.sha}`]));
   for (const p of judged) if (p.action !== 'merge' && seenBefore.get(p.number) !== `${p.level}${p.action}${p.sha}`) note('judged', { number: p.number, level: p.level, action: p.action, why: p.why, updates: p.updates });
 
@@ -220,10 +225,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const token = process.env.INPUT_TOKEN, repo = process.env.GITHUB_REPOSITORY, mode = process.env.INPUT_MODE === 'act' ? 'act' : 'report';
   try {
     if (!token || !repo) throw new Error('The token or the repository is missing.');
-    const { state } = await run({ call: github(token), repo, mode });
+    const { state, log } = await run({ call: github(token), repo, mode });
     const out = readable(state);
     console.log(out);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, out);
+    // The record is saved by now. A red run is what tells somebody that a part did not work.
+    for (const l of log.filter((l) => l.event === 'fault')) { console.log(`::error::${l.why}`); process.exitCode = 1; }
   } catch (error) {
     console.log(`::error::${error.message}`);
     process.exitCode = 1;

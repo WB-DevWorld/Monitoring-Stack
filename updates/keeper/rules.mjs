@@ -44,11 +44,15 @@ export function parseUpdates(message) {
   }
   for (const item of out) {
     const quoted = item.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const from = new RegExp('(?:Updates|Bumps) [`\\[]?' + quoted + '(?:`|\\]\\([^)]*\\))? from (\\S+) to ').exec(message);
-    if (from) item.from = from[1].replace(/[`.]+$/, '').replaceAll('`', '');
-    // Dependabot has left the kind out of security repairs. Then the two versions tell it.
+    const from = new RegExp('(?:Updates|Bumps) [`\\[]?' + quoted + '(?:`|\\]\\([^)]*\\))? from (\\S+) to (\\S+)', 'g');
+    const bare = (v) => v.replace(/[`.]+$/, '').replaceAll('`', '');
+    const steps = [...message.matchAll(from)].map((m) => [bare(m[1]), bare(m[2])]);
+    if (steps.length) item.from = steps[0][0];
+    // Dependabot has left the kind out of security repairs. Then the two versions tell it, but only if
+    // there is one step: a lockfile can hold the same package twice, and one of them may cross a major.
+    const plain = steps.length > 0 && steps.every(([f, t]) => f === item.from && t === item.to);
     const a = parseVersion(item.from), b = parseVersion(item.to);
-    if (!item.type && a && b && compareVersions(item.to, item.from) > 0) item.type = a.major !== b.major ? 'major' : a.minor !== b.minor ? 'minor' : 'patch';
+    if (!item.type && plain && a && b && compareVersions(item.to, item.from) > 0) item.type = a.major !== b.major ? 'major' : a.minor !== b.minor ? 'minor' : 'patch';
   }
   return out;
 }

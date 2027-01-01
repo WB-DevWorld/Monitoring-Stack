@@ -94,7 +94,7 @@ function world({ pulls, runs, group = { stop: false, pauses: [] }, records, head
   const b64 = (v) => ({ content: Buffer.from(typeof v === 'string' ? v : JSON.stringify(v)).toString('base64') });
   const call = async (path, { method = 'GET', body, missing } = {}) => {
     const [p] = path.split('?');
-    if (method !== 'GET' && fail(p)) throw new Error('GitHub answered 500');
+    if (method !== 'GET' && fail(p)) throw new Error(`GitHub answered ${fail(p) === true ? 500 : fail(p)} to ${method} ${p}`);
     if (method !== 'GET') { writes.push({ method, p, body }); return p.endsWith('/merge') ? { sha: 'm'.repeat(40) } : { sha: 'n'.repeat(40) }; }
     if (p === 'repos/o/r') return { default_branch: 'main' };
     if (p === 'repos/o/r/contents/.github/update-policy.json') return b64(own);
@@ -232,4 +232,21 @@ test('an issue that could not be written is tried again at the next run', async 
   const { state } = await w.go();
   assert.equal(state.merged[0].tests, 'running');
   assert.equal(w.did('/git/trees').length, 1);
+});
+
+test('two steps of one package: the kind stays unknown, whichever comes first', () => {
+  const say = (...froms) => `Bump undici\n\n${froms.map((f) => `Updates \`undici\` from ${f} to 6.21.1`).join('\n')}\n\n---\nupdated-dependencies:\n- dependency-name: undici\n  dependency-version: 6.21.1\n...`;
+  assert.equal(parseUpdates(say('6.20.0', '5.28.4'))[0].type, undefined);
+  assert.equal(parseUpdates(say('5.28.4', '6.20.0'))[0].type, undefined);
+  assert.equal(parseUpdates(say('6.20.0', '6.20.0'))[0].type, 'minor');
+});
+
+test('a clear refusal lets the next update go, an unclear answer does not', async () => {
+  const two = [pull(2, small), pull(5, small)];
+  const clear = world({ runs: green, pulls: two, fail: (p) => p.endsWith('/2/merge') && 405 });
+  assert.deepEqual((await clear.go()).state.merged.map((m) => m.number), [5]);
+  const unclear = world({ runs: green, pulls: two, fail: (p) => p.endsWith('/2/merge') });
+  const { state, log } = await unclear.go();
+  assert.equal(state.merged.length, 0);
+  assert.equal(log.filter((l) => l.event === 'refused').length, 1);
 });

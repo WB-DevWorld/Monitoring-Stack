@@ -1,0 +1,31 @@
+name: Update keeper
+# Which updates may go by themselves: .github/update-policy.json. How it works, and how to stop it:
+# https://github.com/WB-DevWorld/Monitoring-Stack/blob/main/updates/README.md
+on:
+  schedule:
+    # GitHub starts many scheduled runs late or not at all, so there are several. The policy's hours decide.
+    # These hours are UTC: they must fall inside the policy's window, which is in your own time zone.
+    # Every day, because a security repair doesn't wait for the policy's days.
+    - cron: '23 1-5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  checks: read
+  statuses: read
+concurrency:
+  group: update-keeper
+  cancel-in-progress: false
+jobs:
+  keep:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Pinned to a commit: a change in the shared rules reaches this project only when it takes it.
+      - uses: WB-DevWorld/Monitoring-Stack/updates/keeper@0000000000000000000000000000000000000000
+        with:
+          token: ${{ github.token }}
+          mode: report # "act" lets it merge

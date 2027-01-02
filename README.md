@@ -663,6 +663,11 @@ To switch it off: remove `backups` from `COMPOSE_PROFILES` and deploy.
 - **Data.** Nothing here is backed up: rules and dashboards come from this repository, and losing the monitoring
   server loses only metric history and Grafana's users.
 
+## Automatic updates for every project
+
+[updates/](updates/README.md) holds the shared rules for software updates in all our projects, the switch that stops them
+everywhere, and how a project joins. It is not part of the monitoring services and nothing in it is deployed.
+
 ## Validation
 
 `scripts/validate.sh [<path to a POII checkout> [<git ref>]]` needs only Docker (it works in Git Bash on Windows). It
@@ -700,6 +705,7 @@ healthchecks.io, and POII's real `/metrics` (POII PR #154).
 ```
 .dockerignore, .gitattributes, .gitignore
 README.md
+updates/                                   shared rules for automatic updates, see updates/README.md
 shared/config-lib.sh                       helpers for the start scripts (checks, rendering, secret files)
 scripts/validate.sh                        the checks above
 scripts/refresh-poii-rules.sh              copies POII's two rule files with a header naming the commit

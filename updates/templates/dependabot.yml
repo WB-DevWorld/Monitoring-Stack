@@ -1,0 +1,22 @@
+# Finds updates. What happens to them: .github/update-policy.json.
+# Repairs and features come apart, so that a feature never holds back a repair.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    cooldown: { default-days: 5, semver-major-days: 30 }
+    groups:
+      patch: { update-types: [patch] }
+      minor: { update-types: [minor] }
+      security: { applies-to: security-updates, patterns: ["*"] }
+    ignore:
+      # The types follow the version of Node the servers run.
+      - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: wednesday }
+    cooldown: { default-days: 5 }
+    groups:
+      actions: { patterns: ["*"] }
